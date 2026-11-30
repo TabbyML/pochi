@@ -23,9 +23,11 @@ import {
   Streamdown,
   StreamdownContext,
   defaultRehypePlugins,
+  defaultRemarkPlugins,
 } from "streamdown";
 import { CodeBlock } from "./code-block";
 import { customStripTagsPlugin } from "./custom-strip-tags-plugin";
+import { remarkCjkAutolinkPlugin } from "./remark-cjk-autolink-plugin";
 import { TaskReferenceBadge } from "./task-reference-badge";
 import "./markdown.css";
 import { useTranslation } from "react-i18next";
@@ -578,6 +580,11 @@ export function MessageMarkdown({
     };
   }, [previewImageLink]);
 
+  const remarkPlugins = useMemo(
+    () => [...Object.values(defaultRemarkPlugins), remarkCjkAutolinkPlugin],
+    [],
+  );
+
   return (
     <div
       className={cn(
@@ -586,6 +593,7 @@ export function MessageMarkdown({
       )}
     >
       <Streamdown
+        remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         // streamdown is patched (package.json:101) so that it don't bundle the CodeBlock(shiki, mermaid) component, which we import separately
         components={components}
