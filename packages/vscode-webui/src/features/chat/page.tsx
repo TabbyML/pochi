@@ -149,11 +149,14 @@ function Chat({
     customAgent,
     customAgentModel,
     isLoading: isCustomAgentLoading,
-  } = useCustomAgent(subtask?.agent);
+  } = useCustomAgent(subtask?.agent, subtask?.model);
   const modelOverride =
-    isSubTask && customAgent?.model ? customAgentModel : undefined;
+    isSubTask && (subtask?.model || customAgent?.model)
+      ? customAgentModel
+      : undefined;
   const {
     isLoading: isModelsLoading,
+    models,
     selectedModel,
     updateSelectedModelId,
   } = useSelectedModels({
@@ -199,7 +202,14 @@ function Chat({
     taskId: uid,
   });
 
-  useRestoreTaskModel(task, info, isModelsLoading, updateSelectedModelId);
+  const { isRestoring: isRestoringModel } = useRestoreTaskModel({
+    task,
+    info,
+    isModelsLoading,
+    models,
+    selectedModelId: selectedModel?.id,
+    updateSelectedModelId,
+  });
 
   const { autoApproveActive, autoApproveSettings } = useAutoApprove({
     autoApproveGuard: autoApproveGuard.current === "auto",
@@ -432,7 +442,7 @@ function Chat({
     isMcpConfigLoading,
   });
 
-  useSetSubtaskModel({ isSubTask, customAgent });
+  useSetSubtaskModel({ isSubTask, customAgent, model: subtask?.model });
 
   usePendingModelAutoStart({
     enabled:
@@ -440,8 +450,10 @@ function Chat({
       messages.length === 1 &&
       !isModelsLoading &&
       !!selectedModel &&
+      // Start a spawned task on the model it was asked to run with.
+      !isRestoringModel &&
       info.type !== "fork-task" &&
-      (!isSubTask || (!!subtask && !(subtask.agent && isCustomAgentLoading))),
+      (!isSubTask || (!!subtask && !isCustomAgentLoading)),
     task,
     retry,
   });

@@ -74,6 +74,25 @@ ${(customAgents ?? [])
 `;
 }
 
+export type NewTaskModelOption = { id: string; name?: string };
+
+/** Keeps the tool description bounded for users with many configured models. */
+const MaxListedModels = 50;
+
+function makeAvailableModelsDescription(models?: NewTaskModelOption[]) {
+  if (!models || models.length === 0) return "";
+  const listed = models.slice(0, MaxListedModels);
+  const omitted = models.length - listed.length;
+  return `
+Available models for the \`model\` parameter:
+${listed
+  .map(({ id, name }) =>
+    name && name !== id ? `- ${id} (${name})` : `- ${id}`,
+  )
+  .join("\n")}${omitted > 0 ? `\n- ...and ${omitted} more` : ""}
+`;
+}
+
 export const inputSchema = z.object({
   description: z.string().describe("A short description of the task."),
   prompt: z
@@ -97,6 +116,12 @@ export const inputSchema = z.object({
   spawn: NewTaskSpawn.optional().describe(
     'Optional, defaults to "subagent". Set to "task" only when the user explicitly asks for a new or separate task; it starts an independent top-level task in its own editor tab instead of a subagent. The task shows up in the user\'s task list, the user can follow and continue it, and it can launch its own agents. It always runs the default agent, so leave agentType empty. Only its task id and transcript path come back to you; background is ignored.',
   ),
+  model: z
+    .string()
+    .optional()
+    .describe(
+      "Optional. The model to use for the task (e.g., <vendorId>/<modelId>, a Pochi model ID, or a provider model ID). For subagents, overrides the custom agent's default model and the parent task's selected model. For spawned tasks, initializes the new task with this model selected.",
+    ),
   _meta: z
     .object({
       uid: z.string().describe("A unique identifier for the task."),
@@ -117,12 +142,15 @@ export const inputSchema = z.object({
     .optional(),
 });
 
-export const createNewTaskTool = (customAgents?: CustomAgent[]) =>
+export const createNewTaskTool = (
+  customAgents?: CustomAgent[],
+  models?: NewTaskModelOption[],
+) =>
   defineClientTool({
     description:
       `Launch a new agent to handle complex, multi-step tasks autonomously.
 ${makeCustomAgentToolDescription(customAgents)}
-
+${makeAvailableModelsDescription(models)}
 Always include a reminder in your prompt to ensure the result will be submitted through the \`attemptCompletion\` tool.
 If the task stops without submitting the result, it will return an error message.
 

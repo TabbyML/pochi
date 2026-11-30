@@ -1,3 +1,4 @@
+import { resolveRequestedModel } from "@/lib/available-models";
 import { prepareBrowserSession } from "@/lib/prepare-browser-session";
 import { blobStore } from "@/lib/remote-blob-store";
 import { vscodeHost } from "@/lib/vscode";
@@ -178,6 +179,7 @@ export interface ToolCallLifeCycle {
     taskId: string,
     agentType: string | undefined,
     stopForeground: () => Promise<void>,
+    model?: string,
   ): Promise<void>;
 
   /**
@@ -326,7 +328,7 @@ export class ManagedToolCallLifeCycle
   }
 
   private async runNewTask(
-    args: NewTaskParameterType,
+    rawArgs: NewTaskParameterType,
     options: {
       toolPolicies?: CompiledToolPolicies;
       taskId?: string;
@@ -336,14 +338,22 @@ export class ManagedToolCallLifeCycle
     options.abortSignal.throwIfAborted();
     // Validate the agent type pattern policy, throw if failed
     validateAgentTypePatternPolicy(
-      args.agentType,
+      rawArgs.agentType,
       options?.toolPolicies?.newTask,
     );
 
-    const uid = args._meta?.uid;
+    const uid = rawArgs._meta?.uid;
     if (!uid) {
       throw new Error("Missing uid in newTask arguments");
     }
+
+    // Reject unknown models up front instead of silently falling back, and
+    // pass on the canonical ID so every consumer resolves the same model.
+    const model = rawArgs.model
+      ? (await resolveRequestedModel(rawArgs.model)).id
+      : undefined;
+    options.abortSignal.throwIfAborted();
+    const args = model ? { ...rawArgs, model } : rawArgs;
 
     if (isTopLevelTaskSpawn(args)) {
       return this.spawnTopLevelTask(args, uid, options);
@@ -364,6 +374,7 @@ export class ManagedToolCallLifeCycle
             taskId: uid,
             parentTaskId: options.taskId ?? "",
             agentType: args.agentType,
+            model: args.model,
             title: args.description,
           },
           options.abortSignal,
@@ -422,7 +433,13 @@ export class ManagedToolCallLifeCycle
       }
       options.abortSignal.throwIfAborted();
       await vscodeHost.openTaskInPanel(
-        { type: "new-task", uid, cwd, prompt: args.prompt },
+        {
+          type: "new-task",
+          uid,
+          cwd,
+          prompt: args.prompt,
+          ...(args.model ? { modelId: args.model } : {}),
+        },
         { preview: false, background: true },
       );
     } catch (error) {
@@ -499,6 +516,7 @@ export class ManagedToolCallLifeCycle
     taskId: string,
     agentType: string | undefined,
     stopForeground: () => Promise<void>,
+    model?: string,
   ): Promise<void> {
     if (this.backgroundHandoff) return this.backgroundHandoff;
     const run = async () => {
@@ -514,6 +532,7 @@ export class ManagedToolCallLifeCycle
           taskId: uid,
           parentTaskId: task.parentId,
           agentType,
+          model,
           stopForeground: async () => {
             await stopForeground();
             if (this.status !== "execute:streaming")

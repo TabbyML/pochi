@@ -394,6 +394,40 @@ describe("selectAgentTools", () => {
     );
   });
 
+  it("includes available models in newTask description when provided", () => {
+    const toolsWithModels = selectAgentTools({
+      isSubTask: false,
+      models: [
+        { id: "google/gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite" },
+        { id: "anthropic/claude-sonnet-4.5" },
+      ],
+    });
+    expect(toolsWithModels.newTask?.description).toContain(
+      "Available models for the `model` parameter:",
+    );
+    expect(toolsWithModels.newTask?.description).toContain(
+      "- google/gemini-3.5-flash-lite (Gemini 3.5 Flash Lite)",
+    );
+    expect(toolsWithModels.newTask?.description).toContain(
+      "- anthropic/claude-sonnet-4.5",
+    );
+
+    const manyModels = selectAgentTools({
+      isSubTask: false,
+      models: Array.from({ length: 60 }, (_, i) => ({ id: `vendor/m${i}` })),
+    });
+    expect(manyModels.newTask?.description).toContain("- vendor/m49");
+    expect(manyModels.newTask?.description).not.toContain("- vendor/m50");
+    expect(manyModels.newTask?.description).toContain("- ...and 10 more");
+
+    const toolsWithoutModels = selectAgentTools({
+      isSubTask: false,
+    });
+    expect(toolsWithoutModels.newTask?.description).not.toContain(
+      "Available models for the `model` parameter:",
+    );
+  });
+
   it("always injects required tools even when agent allowList omits them", () => {
     const tools = selectAgentTools({
       agent: createAgent({

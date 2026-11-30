@@ -4,6 +4,7 @@ import { useCustomAgents } from "@/lib/hooks/use-custom-agents";
 import { useEffectiveContextWindow } from "@/lib/hooks/use-effective-context-window";
 import { useLatest } from "@/lib/hooks/use-latest";
 import { useMcp } from "@/lib/hooks/use-mcp";
+import { useModelList } from "@/lib/hooks/use-model-list";
 import { useSkills } from "@/lib/hooks/use-skills";
 import { vscodeAutoMemoryManager, vscodeHost } from "@/lib/vscode";
 import type { AutoMemoryContext, TaskHistoryContext } from "@getpochi/common";
@@ -13,8 +14,8 @@ import {
   buildTaskScopedMcpInfo,
 } from "@getpochi/common/vscode-webui-bridge";
 import type { LLMRequestData } from "@getpochi/livekit";
-import type { Todo } from "@getpochi/tools";
-import { useCallback, useRef } from "react";
+import type { NewTaskModelOption, Todo } from "@getpochi/tools";
+import { useCallback, useMemo, useRef } from "react";
 import { displayModelToLLM } from "./display-model-to-llm";
 
 export function useLiveChatKitGetters({
@@ -52,6 +53,18 @@ export function useLiveChatKitGetters({
 
   const { customAgents } = useCustomAgents(true);
   const customAgentsRef = useLatest(customAgents);
+
+  const { modelList } = useModelList(true);
+  const modelOptions = useMemo(
+    () => modelList?.map(({ id, name }) => ({ id, name })),
+    [modelList],
+  );
+  const modelOptionsRef = useLatest(modelOptions);
+  // Snapshot once per task panel (once non-empty) so mid-task model list
+  // changes don't bust the cached system+tools prefix. A top-level task
+  // cannot send before the model list loads (it needs a selected model), so
+  // the first request already carries the snapshot.
+  const modelsCacheRef = useRef<NewTaskModelOption[] | undefined>(undefined);
 
   const { skills } = useSkills(true);
   const skillsRef = useLatest(skills);
@@ -159,6 +172,17 @@ export function useLiveChatKitGetters({
 
     // biome-ignore lint/correctness/useExhaustiveDependencies(customAgentsRef.current): customAgentsRef is ref.
     getCustomAgents: useCallback(() => customAgentsRef.current, []),
+
+    // biome-ignore lint/correctness/useExhaustiveDependencies(modelOptionsRef.current): modelOptionsRef is ref.
+    getModels: useCallback(() => {
+      if (modelsCacheRef.current) return modelsCacheRef.current;
+      const options = modelOptionsRef.current;
+      if (options && options.length > 0) {
+        modelsCacheRef.current = options;
+        return options;
+      }
+      return undefined;
+    }, []),
 
     // biome-ignore lint/correctness/useExhaustiveDependencies(skillsRef.current): skillsRef is ref.
     getSkills: useCallback(() => skillsRef.current, []),
