@@ -8,6 +8,7 @@ import {
   detectLivekitDrift,
   evaluateCiGates,
   evaluateDevVersionSync,
+  filterAlreadyReleasedCommits,
   generateReleaseNotes,
   parseCliArgs,
   parseVscodeVersion,
@@ -230,6 +231,29 @@ test("categorizeCommit and generateReleaseNotes filter release noise and group c
   assert.match(
     rollbackNotes,
     /\*\*Rolled back changes\*\*: https:\/\/github\.com\/TabbyML\/pochi\/compare\/vscode@0\.84\.0\.\.\.vscode@0\.86\.0/,
+  );
+});
+
+test("filterAlreadyReleasedCommits excludes hotfix cherry-picks by subject or PR number", () => {
+  const mainCommits = [
+    { sha: "15f979d", subject: "feat: support specifying model (#2105)" },
+    { sha: "5cc7b59", subject: "chore: pin bun version to 1.4.4 (#2103)" },
+    { sha: "bf3dc0b", subject: "feat: add sendMessage tool (#2095)" },
+    { sha: "abcdef1", subject: "fix: unrelated hotfix without pr" },
+    {
+      sha: "abcdef2",
+      subject: 'Revert "chore: pin bun version to 1.4.4 (#2103)"',
+    },
+  ];
+  const baseOnlySubjects = [
+    "chore: pin bun version (#2103)",
+    "feat: add sendMessage tool (#2095)",
+    "fix: unrelated hotfix without pr",
+  ];
+  const filtered = filterAlreadyReleasedCommits(mainCommits, baseOnlySubjects);
+  assert.deepEqual(
+    filtered.map((c) => c.sha),
+    ["15f979d", "abcdef2"],
   );
 });
 

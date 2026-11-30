@@ -356,6 +356,38 @@ export function categorizeCommit(subject) {
   return { category: "other", breaking, text: formatted };
 }
 
+function extractTrailingPrNumber(subject) {
+  if (/^Revert\b/i.test(subject.trim())) return null;
+  const match = /\(#(\d+)\)\s*$/.exec(subject);
+  return match ? match[1] : null;
+}
+
+/**
+ * Filter out commits from `commits` that were already included in `baseOnlySubjects`
+ * (e.g. hotfix cherry-picks on a release branch whose patch-id differed slightly).
+ */
+export function filterAlreadyReleasedCommits(commits, baseOnlySubjects) {
+  if (!baseOnlySubjects || baseOnlySubjects.length === 0) return commits;
+
+  const releasedSubjects = new Set();
+  const releasedPrNumbers = new Set();
+  for (const subject of baseOnlySubjects) {
+    const trimmed = subject.trim();
+    if (!trimmed) continue;
+    releasedSubjects.add(trimmed);
+    const pr = extractTrailingPrNumber(trimmed);
+    if (pr) releasedPrNumbers.add(pr);
+  }
+
+  return commits.filter((commit) => {
+    const trimmed = commit.subject.trim();
+    if (releasedSubjects.has(trimmed)) return false;
+    const pr = extractTrailingPrNumber(trimmed);
+    if (pr && releasedPrNumbers.has(pr)) return false;
+    return true;
+  });
+}
+
 /**
  * Render categorized Markdown release notes from `{ sha, subject }[]` commits.
  */

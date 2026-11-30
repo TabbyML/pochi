@@ -23,6 +23,7 @@ import {
   detectLivekitDrift,
   evaluateCiGates,
   evaluateDevVersionSync,
+  filterAlreadyReleasedCommits,
   generateReleaseNotes,
   parseCliArgs,
   parseVscodeVersion,
@@ -102,24 +103,38 @@ function listVscodeTags() {
 
 function getCommitsBetween(fromRef, toSha) {
   if (!fromRef) return [];
-  const base =
-    run("git", ["merge-base", `${fromRef}^{commit}`, toSha], {
-      allowFail: true,
-    }) || `${fromRef}^{commit}`;
+  const fromCommit = `${fromRef}^{commit}`;
+  const range = `${fromCommit}...${toSha}`;
   const out = run("git", [
     "log",
     "--no-merges",
+    "--cherry-pick",
+    "--right-only",
     "--format=%H\t%s",
-    `${base}..${toSha}`,
+    range,
   ]);
   if (!out) return [];
-  return out
+  const commits = out
     .split("\n")
     .filter(Boolean)
     .map((line) => {
       const tab = line.indexOf("\t");
       return { sha: line.slice(0, tab), subject: line.slice(tab + 1) };
     });
+  const leftOut = run(
+    "git",
+    [
+      "log",
+      "--no-merges",
+      "--cherry-pick",
+      "--left-only",
+      "--format=%s",
+      range,
+    ],
+    { allowFail: true },
+  );
+  const leftSubjects = leftOut ? leftOut.split("\n").filter(Boolean) : [];
+  return filterAlreadyReleasedCommits(commits, leftSubjects);
 }
 
 function getChangedFilesBetween(fromRef, toSha) {
