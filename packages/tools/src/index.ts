@@ -123,6 +123,7 @@ export type ToolName = keyof ClientTools;
 
 export interface CreateClientToolOptions {
   customAgents?: CustomAgent[];
+  models?: string[];
   skills?: Skill[];
   contentType?: string[];
   attemptCompletionSchema?: z.ZodType;
@@ -152,7 +153,10 @@ const createBaseTools = (options?: CreateClientToolOptions) => ({
   searchFiles,
   writeToFile,
   editNotebook,
-  newTask: createNewTaskTool(filterVisibleNewTaskAgents(options?.customAgents)),
+  newTask: createNewTaskTool(
+    filterVisibleNewTaskAgents(options?.customAgents),
+    options?.models,
+  ),
 });
 
 export const createClientTools = (options?: CreateClientToolOptions) => {

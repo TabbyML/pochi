@@ -394,6 +394,29 @@ describe("selectAgentTools", () => {
     );
   });
 
+  it("includes available models in newTask description when provided", () => {
+    const toolsWithModels = selectAgentTools({
+      isSubTask: false,
+      models: ["google/gemini-3.5-flash-lite", "anthropic/claude-sonnet-4.5"],
+    });
+    expect(toolsWithModels.newTask?.description).toContain(
+      "Available models for the `model` parameter:",
+    );
+    expect(toolsWithModels.newTask?.description).toContain(
+      "- google/gemini-3.5-flash-lite",
+    );
+    expect(toolsWithModels.newTask?.description).toContain(
+      "- anthropic/claude-sonnet-4.5",
+    );
+
+    const toolsWithoutModels = selectAgentTools({
+      isSubTask: false,
+    });
+    expect(toolsWithoutModels.newTask?.description).not.toContain(
+      "Available models for the `model` parameter:",
+    );
+  });
+
   it("always injects required tools even when agent allowList omits them", () => {
     const tools = selectAgentTools({
       agent: createAgent({

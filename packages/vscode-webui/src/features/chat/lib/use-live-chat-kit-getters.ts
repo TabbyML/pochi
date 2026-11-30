@@ -4,6 +4,7 @@ import { useCustomAgents } from "@/lib/hooks/use-custom-agents";
 import { useEffectiveContextWindow } from "@/lib/hooks/use-effective-context-window";
 import { useLatest } from "@/lib/hooks/use-latest";
 import { useMcp } from "@/lib/hooks/use-mcp";
+import { useModelList } from "@/lib/hooks/use-model-list";
 import { useSkills } from "@/lib/hooks/use-skills";
 import { vscodeAutoMemoryManager, vscodeHost } from "@/lib/vscode";
 import type { AutoMemoryContext, TaskHistoryContext } from "@getpochi/common";
@@ -52,6 +53,12 @@ export function useLiveChatKitGetters({
 
   const { customAgents } = useCustomAgents(true);
   const customAgentsRef = useLatest(customAgents);
+
+  const { modelList } = useModelList(true);
+  const modelIdsRef = useLatest(modelList?.map((m) => m.id));
+  // Snapshot once per task panel (once non-empty) so mid-task model list
+  // changes don't bust the cached system+tools prefix.
+  const modelsCacheRef = useRef<string[] | undefined>(undefined);
 
   const { skills } = useSkills(true);
   const skillsRef = useLatest(skills);
@@ -159,6 +166,17 @@ export function useLiveChatKitGetters({
 
     // biome-ignore lint/correctness/useExhaustiveDependencies(customAgentsRef.current): customAgentsRef is ref.
     getCustomAgents: useCallback(() => customAgentsRef.current, []),
+
+    // biome-ignore lint/correctness/useExhaustiveDependencies(modelIdsRef.current): modelIdsRef is ref.
+    getModels: useCallback(() => {
+      if (modelsCacheRef.current) return modelsCacheRef.current;
+      const ids = modelIdsRef.current;
+      if (ids && ids.length > 0) {
+        modelsCacheRef.current = ids;
+        return ids;
+      }
+      return undefined;
+    }, []),
 
     // biome-ignore lint/correctness/useExhaustiveDependencies(skillsRef.current): skillsRef is ref.
     getSkills: useCallback(() => skillsRef.current, []),

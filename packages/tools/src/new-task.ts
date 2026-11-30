@@ -74,6 +74,14 @@ ${(customAgents ?? [])
 `;
 }
 
+function makeAvailableModelsDescription(models?: string[]) {
+  if (!models || models.length === 0) return "";
+  return `
+Available models for the \`model\` parameter:
+${models.map((model) => `- ${model}`).join("\n")}
+`;
+}
+
 export const inputSchema = z.object({
   description: z.string().describe("A short description of the task."),
   prompt: z
@@ -123,12 +131,15 @@ export const inputSchema = z.object({
     .optional(),
 });
 
-export const createNewTaskTool = (customAgents?: CustomAgent[]) =>
+export const createNewTaskTool = (
+  customAgents?: CustomAgent[],
+  models?: string[],
+) =>
   defineClientTool({
     description:
       `Launch a new agent to handle complex, multi-step tasks autonomously.
 ${makeCustomAgentToolDescription(customAgents)}
-
+${makeAvailableModelsDescription(models)}
 Always include a reminder in your prompt to ensure the result will be submitted through the \`attemptCompletion\` tool.
 If the task stops without submitting the result, it will return an error message.
 

@@ -198,6 +198,7 @@ export type PrepareRequestGetters = {
     instructions: string;
   };
   getCustomAgents?: () => CustomAgent[] | undefined;
+  getModels?: () => string[] | undefined;
   getSkills?: () => Skill[] | undefined;
   /** The cwd of a subagent task under worktree isolation. */
   getSubagentWorktreePath?: (taskId: string) => Promise<string | undefined>;
@@ -279,6 +280,7 @@ export class FlexibleChatTransport implements ChatTransport<Message> {
     messages = prompts.injectAutoMemory(messages, autoMemory) as Message[];
     const mcpInfo = this.getters.getMcpInfo?.();
     const customAgents = this.getters.getCustomAgents?.();
+    const models = this.isSubTask ? undefined : this.getters.getModels?.();
     const skills = this.getters.getSkills?.();
     const todoModeEnabled =
       !this.isSubTask && hasActiveTodos(environment?.todos);
@@ -330,6 +332,7 @@ export class FlexibleChatTransport implements ChatTransport<Message> {
       agent: this.customAgent,
       isSubTask: !!this.isSubTask,
       customAgents,
+      models,
       contentType: llm.contentType,
       skills,
       attemptCompletionSchema: this.attemptCompletionSchema,
