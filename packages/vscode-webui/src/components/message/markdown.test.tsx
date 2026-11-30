@@ -3,8 +3,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageMarkdown, hideUserInvokedSkillInstructions } from "./markdown";
 
-const { openFile } = vi.hoisted(() => ({
+const { openFile, openExternal } = vi.hoisted(() => ({
   openFile: vi.fn(),
+  openExternal: vi.fn(),
 }));
 
 vi.mock("@/features/chat", () => ({
@@ -37,12 +38,13 @@ vi.mock("./task-reference-badge", () => ({
 
 vi.mock("@/lib/vscode", () => ({
   isVSCodeEnvironment: () => false,
-  vscodeHost: { openFile },
+  vscodeHost: { openFile, openExternal },
 }));
 
 describe("MessageMarkdown", () => {
   beforeEach(() => {
     openFile.mockClear();
+    openExternal.mockClear();
   });
 
   it("renders a task reference as a task badge", () => {
@@ -151,5 +153,77 @@ describe("MessageMarkdown", () => {
     const example = `<skill id="example">Keep these instructions</skill>`;
 
     expect(hideUserInvokedSkillInstructions(example)).toBe(example);
+  });
+
+  it("splits adjacent full-width CJK punctuation out of bare autolinks", () => {
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    const { container } = render(
+      <MessageMarkdown>
+        {
+          "- PR：https://github.com/TabbyML/pochi/pull/2105（已通过 pre-push 检查并推送至 origin）"
+        }
+      </MessageMarkdown>,
+    );
+
+    const linkButton = container.querySelector("button");
+    expect(linkButton?.textContent).toBe(
+      "https://github.com/TabbyML/pochi/pull/2105",
+    );
+    expect(container.textContent).toContain(
+      "PR：https://github.com/TabbyML/pochi/pull/2105（已通过 pre-push 检查并推送至 origin）",
+    );
+
+    fireEvent.click(linkButton as HTMLButtonElement);
+    expect(windowOpen).toHaveBeenCalledWith(
+      "https://github.com/TabbyML/pochi/pull/2105",
+      "_blank",
+    );
+    windowOpen.mockRestore();
+  });
+
+  it.each([
+    [
+      "https://example.com/path。",
+      "https://example.com/path",
+      "https://example.com/path。",
+    ],
+    [
+      "https://example.com/path，详情见下",
+      "https://example.com/path",
+      "https://example.com/path，详情见下",
+    ],
+    [
+      "www.example.com/docs（中文）",
+      "www.example.com/docs",
+      "www.example.com/docs（中文）",
+    ],
+  ])(
+    "terminates bare autolink %s at full-width punctuation",
+    (input, expectedLinkText, expectedFullText) => {
+      const { container } = render(<MessageMarkdown>{input}</MessageMarkdown>);
+
+      const linkButton = container.querySelector("button");
+      expect(linkButton?.textContent).toBe(expectedLinkText);
+      expect(container.textContent).toContain(expectedFullText);
+    },
+  );
+
+  it("preserves explicit markdown links and CJK paths without full-width punctuation", () => {
+    const { container } = render(
+      <MessageMarkdown>
+        {
+          "[文档（中文）](https://example.com/a) 和 https://zh.wikipedia.org/wiki/中文"
+        }
+      </MessageMarkdown>,
+    );
+
+    const buttons = Array.from(container.querySelectorAll("button")).map(
+      (b) => b.textContent,
+    );
+    expect(buttons).toEqual([
+      "文档（中文）",
+      "https://zh.wikipedia.org/wiki/中文",
+    ]);
   });
 });
