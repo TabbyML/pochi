@@ -76,6 +76,19 @@ test("system prompt omits todo guidance when todos are not active", () => {
   expect(prompt).not.toContain("You are working with active todos.");
 });
 
+test("system prompt mirrors user language without hardcoded English preference", () => {
+  const prompt = createSystemPrompt(`# Rules from (abc)`);
+  expect(prompt).toContain(
+    "Respond in the same language as the user's message unless the user explicitly requests otherwise.",
+  );
+  expect(prompt).not.toContain(
+    'You should always speak and think in the "en" language',
+  );
+  expect(prompts.generateTitle()).toContain(
+    "Use the same language as the user's message for the title.",
+  );
+});
+
 test("custom agent invocation uses a separate routing instruction", () => {
   expect(prompts.customAgentSystemReminder("tester")).toBe(
     '<system-reminder>The user explicitly invoked the "tester" agent. You must use the newTask tool with agentType="tester" to run it, passing the complete relevant request and context.</system-reminder>',
