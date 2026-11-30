@@ -34,15 +34,14 @@ When encountering issues like `TypeError: Descriptor for property readFile is no
 # Misc
 1. use `bun check` to format / linting the code, use `bun fix` to automatically apply the fix.
 2. use `bun tsc` to check the types.
-3. For packages/code it uses `ink` for react terminal ui.
-4. Prefer `@/lib` over `../lib` for imports.
-5. For global variable in typescript, prefer using PascalCase, e.g `GlobalVariableName`, instead of `GLOBAL_VARIABLE_NAME`.
-6. For biome related warning / errors, prefer using `bun fix` in the root directory to fix the issues.
-7. `packages/db/src/schema.d.ts` is auto generated with script 'db:genschema'. Do not modify it directly.
-8. To add new vscode host method, we need register the method in 4 files
+3. Prefer `@/lib` over `../lib` for imports.
+4. For global variable in typescript, prefer using PascalCase, e.g `GlobalVariableName`, instead of `GLOBAL_VARIABLE_NAME`.
+5. For biome related warning / errors, prefer using `bun fix` in the root directory to fix the issues.
+6. `packages/db/src/schema.d.ts` is auto generated with script 'db:genschema'. Do not modify it directly.
+7. To add new vscode host method, we need register the method in 4 files
     - packages/common/src/vscode-webui-bridge/webview.ts
     - packages/common/src/vscode-webui-bridge/webview-stub.ts
     - packages/vscode/src/integrations/webview/vscode-host-impl.ts
     - packages/vscode-webui/src/lib/vscode.ts
-9. Reuse UI componnent in packages/vscode-webui/src/components
-10. When you need to look up information about LiveStore, always use the `docs` directory that's shipped as part of the `@livestore/livestore` package in `node_modules/@livestore/livestore/docs`.
+8. Reuse UI componnent in packages/vscode-webui/src/components
+9. When you need to look up information about LiveStore, always use the `docs` directory that's shipped as part of the `@livestore/livestore` package in `node_modules/@livestore/livestore/docs`.
