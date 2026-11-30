@@ -18,6 +18,18 @@ vi.mock("@/lib/vscode", () => ({
   vscodeHost: vscodeHostMock,
 }));
 
+const availableModelIds = vi.hoisted(() => ["pochi/fast-model"]);
+
+vi.mock("@/lib/available-models", () => ({
+  resolveRequestedModel: vi.fn(async (model: string) => {
+    const id = availableModelIds.find(
+      (id) => id === model || id.endsWith(`/${model}`),
+    );
+    if (!id) throw new Error(`Model "${model}" is not available.`);
+    return { id };
+  }),
+}));
+
 function makeStore() {
   return {
     storeId: "store-1",
@@ -104,7 +116,7 @@ describe("ManagedToolCallLifeCycle top-level task spawn", () => {
     expect(result).toContain("pochi://$/transcripts/task-1.md");
   });
 
-  it("passes modelId when spawning a top-level task with model", async () => {
+  it("passes the canonical modelId when spawning a top-level task with model", async () => {
     vscodeHostMock.openTaskInPanel = vi.fn(async () => undefined);
     const store = makeParentStore();
     const lifecycle = new ManagedToolCallLifeCycle(
@@ -118,7 +130,7 @@ describe("ManagedToolCallLifeCycle top-level task spawn", () => {
         description: "Fix it",
         prompt: "Fix the bug",
         spawn: "task",
-        model: "pochi/fast-model",
+        model: "fast-model",
         _meta: { uid: "task-2" },
       },
       { taskId: "parent" },
@@ -135,6 +147,33 @@ describe("ManagedToolCallLifeCycle top-level task spawn", () => {
       },
       { preview: false, background: true },
     );
+  });
+
+  it("rejects an unavailable model instead of silently falling back", async () => {
+    vscodeHostMock.openTaskInPanel = vi.fn(async () => undefined);
+    const store = makeParentStore();
+    const lifecycle = new ManagedToolCallLifeCycle(
+      store as never,
+      { toolName: "newTask", toolCallId: "spawn-bad-model" },
+      new AbortController().signal,
+    );
+
+    lifecycle.execute(
+      {
+        description: "Fix it",
+        prompt: "Fix the bug",
+        spawn: "task",
+        model: "missing/model",
+        _meta: { uid: "task-3" },
+      },
+      { taskId: "parent" },
+    );
+
+    await vi.waitFor(() => expect(lifecycle.status).toBe("complete"));
+    expect(vscodeHostMock.openTaskInPanel).not.toHaveBeenCalled();
+    expect(lifecycle.complete.result).toEqual({
+      error: 'Failed to execute tool: Model "missing/model" is not available.',
+    });
   });
 
   it("starts the task in a new worktree from the parent's HEAD", async () => {
@@ -440,6 +479,38 @@ describe("ManagedToolCallLifeCycle", () => {
       expect(lifecycle.complete.reason).toBe("user-abort");
     },
   );
+
+  it("persists the canonical model for background subagents", async () => {
+    const { store } = makeJobStore();
+    const manager = BackgroundJobManager.forStore(store);
+    const handoff = vi
+      .spyOn(manager, "backgroundSubTask")
+      .mockResolvedValueOnce(undefined);
+    const lifecycle = new ManagedToolCallLifeCycle(
+      store,
+      { toolName: "newTask", toolCallId: "background-model" },
+      new AbortController().signal,
+    );
+    try {
+      lifecycle.execute(
+        {
+          background: true,
+          model: "fast-model",
+          description: "Explore",
+          _meta: { uid: "subtask-1" },
+        },
+        { taskId: "parent" },
+      );
+      await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+      expect(handoff).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "pochi/fast-model" }),
+        expect.anything(),
+      );
+    } finally {
+      handoff.mockRestore();
+      await manager.dispose();
+    }
+  });
 
   it("cleans up the worktree when background handoff fails", async () => {
     const worktree = { path: "/repo.worktree/subagent-1", branch: "subagent/1" };
@@ -858,6 +929,30 @@ describe("foreground background handoff", () => {
     expect(lifecycle.complete.result).toEqual(
       expect.objectContaining({ backgroundJobId: "bgjob-task-subtask-1" }),
     );
+  });
+
+  it("forwards the requested model to the background handoff", async () => {
+    const { lifecycle, store, task } = await setup();
+    const manager = BackgroundJobManager.forStore(store);
+    const handoff = vi.spyOn(manager, "backgroundSubTask");
+    try {
+      await lifecycle.moveToBackground(
+        task.id,
+        "explore",
+        async () => {},
+        "pochi/fast-model",
+      );
+      expect(handoff).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: task.id,
+          agentType: "explore",
+          model: "pochi/fast-model",
+        }),
+        expect.anything(),
+      );
+    } finally {
+      handoff.mockRestore();
+    }
   });
 
   it("returns the subagent's transcript path after the handoff", async () => {

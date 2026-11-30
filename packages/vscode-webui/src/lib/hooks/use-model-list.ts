@@ -1,4 +1,6 @@
 import { vscodeHost } from "@/lib/vscode";
+import type { UserInfo } from "@getpochi/common/configuration";
+import type { DisplayModel } from "@getpochi/common/vscode-webui-bridge";
 import { threadSignal } from "@quilted/threads/signals";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
@@ -16,14 +18,9 @@ export const useModelList = (filterPochiModels: boolean) => {
 
   const modelList = useMemo(() => {
     return filterPochiModels
-      ? data?.modelList?.value?.filter((model) => {
-          if (model.type === "vendor" && model.vendorId === "pochi") {
-            return !!users?.pochi && !model.modelId.startsWith("pochi/");
-          }
-          return true;
-        })
+      ? filterAvailableModels(data?.modelList?.value, users)
       : data?.modelList?.value;
-  }, [filterPochiModels, data?.modelList?.value, users?.pochi]);
+  }, [filterPochiModels, data?.modelList?.value, users]);
 
   return {
     modelList,
@@ -32,6 +29,22 @@ export const useModelList = (filterPochiModels: boolean) => {
     reload: data?.reload,
   };
 };
+
+/**
+ * Drops Pochi vendor models the user cannot use (signed out, or internal
+ * `pochi/` models).
+ */
+export function filterAvailableModels(
+  models: DisplayModel[] | undefined,
+  users: Record<string, UserInfo> | undefined,
+): DisplayModel[] | undefined {
+  return models?.filter((model) => {
+    if (model.type === "vendor" && model.vendorId === "pochi") {
+      return !!users?.pochi && !model.modelId.startsWith("pochi/");
+    }
+    return true;
+  });
+}
 
 async function fetchModelList() {
   const result = await vscodeHost.readModelList();

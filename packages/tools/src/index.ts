@@ -22,7 +22,11 @@ import { createExecuteCommandTool } from "./execute-command";
 import { globFiles } from "./glob-files";
 import { listFiles } from "./list-files";
 import type { multiApplyDiff } from "./multi-apply-diff";
-import { type CustomAgent, createNewTaskTool } from "./new-task";
+import {
+  type CustomAgent,
+  type NewTaskModelOption,
+  createNewTaskTool,
+} from "./new-task";
 import { renderWidget } from "./render-widget";
 import { searchFiles } from "./search-files";
 export {
@@ -57,6 +61,7 @@ import { writeToFile } from "./write-to-file";
 export { parseOutputSchema } from "./output-schema";
 export {
   CustomAgent,
+  type NewTaskModelOption,
   type SubTask,
   inputSchema as newTaskInputSchema,
 } from "./new-task";
@@ -123,7 +128,8 @@ export type ToolName = keyof ClientTools;
 
 export interface CreateClientToolOptions {
   customAgents?: CustomAgent[];
-  models?: string[];
+  /** Models the `newTask` tool may pick from via its `model` parameter. */
+  models?: NewTaskModelOption[];
   skills?: Skill[];
   contentType?: string[];
   attemptCompletionSchema?: z.ZodType;

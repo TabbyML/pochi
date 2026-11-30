@@ -74,11 +74,22 @@ ${(customAgents ?? [])
 `;
 }
 
-function makeAvailableModelsDescription(models?: string[]) {
+export type NewTaskModelOption = { id: string; name?: string };
+
+/** Keeps the tool description bounded for users with many configured models. */
+const MaxListedModels = 50;
+
+function makeAvailableModelsDescription(models?: NewTaskModelOption[]) {
   if (!models || models.length === 0) return "";
+  const listed = models.slice(0, MaxListedModels);
+  const omitted = models.length - listed.length;
   return `
 Available models for the \`model\` parameter:
-${models.map((model) => `- ${model}`).join("\n")}
+${listed
+  .map(({ id, name }) =>
+    name && name !== id ? `- ${id} (${name})` : `- ${id}`,
+  )
+  .join("\n")}${omitted > 0 ? `\n- ...and ${omitted} more` : ""}
 `;
 }
 
@@ -133,7 +144,7 @@ export const inputSchema = z.object({
 
 export const createNewTaskTool = (
   customAgents?: CustomAgent[],
-  models?: string[],
+  models?: NewTaskModelOption[],
 ) =>
   defineClientTool({
     description:

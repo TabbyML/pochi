@@ -1,3 +1,4 @@
+import { resolveRequestedModel } from "@/lib/available-models";
 import { prepareBrowserSession } from "@/lib/prepare-browser-session";
 import { blobStore } from "@/lib/remote-blob-store";
 import { vscodeHost } from "@/lib/vscode";
@@ -327,7 +328,7 @@ export class ManagedToolCallLifeCycle
   }
 
   private async runNewTask(
-    args: NewTaskParameterType,
+    rawArgs: NewTaskParameterType,
     options: {
       toolPolicies?: CompiledToolPolicies;
       taskId?: string;
@@ -337,14 +338,22 @@ export class ManagedToolCallLifeCycle
     options.abortSignal.throwIfAborted();
     // Validate the agent type pattern policy, throw if failed
     validateAgentTypePatternPolicy(
-      args.agentType,
+      rawArgs.agentType,
       options?.toolPolicies?.newTask,
     );
 
-    const uid = args._meta?.uid;
+    const uid = rawArgs._meta?.uid;
     if (!uid) {
       throw new Error("Missing uid in newTask arguments");
     }
+
+    // Reject unknown models up front instead of silently falling back, and
+    // pass on the canonical ID so every consumer resolves the same model.
+    const model = rawArgs.model
+      ? (await resolveRequestedModel(rawArgs.model)).id
+      : undefined;
+    options.abortSignal.throwIfAborted();
+    const args = model ? { ...rawArgs, model } : rawArgs;
 
     if (isTopLevelTaskSpawn(args)) {
       return this.spawnTopLevelTask(args, uid, options);

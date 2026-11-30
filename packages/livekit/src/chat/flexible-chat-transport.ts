@@ -21,6 +21,7 @@ import {
   type ClientTools,
   type CustomAgent,
   type McpTool,
+  type NewTaskModelOption,
   type Skill,
   selectAgentTools,
 } from "@getpochi/tools";
@@ -198,7 +199,8 @@ export type PrepareRequestGetters = {
     instructions: string;
   };
   getCustomAgents?: () => CustomAgent[] | undefined;
-  getModels?: () => string[] | undefined;
+  /** Models the newTask tool may pick from; snapshotted to keep the prompt cacheable. */
+  getModels?: () => NewTaskModelOption[] | undefined;
   getSkills?: () => Skill[] | undefined;
   /** The cwd of a subagent task under worktree isolation. */
   getSubagentWorktreePath?: (taskId: string) => Promise<string | undefined>;

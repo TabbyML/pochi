@@ -14,8 +14,8 @@ import {
   buildTaskScopedMcpInfo,
 } from "@getpochi/common/vscode-webui-bridge";
 import type { LLMRequestData } from "@getpochi/livekit";
-import type { Todo } from "@getpochi/tools";
-import { useCallback, useRef } from "react";
+import type { NewTaskModelOption, Todo } from "@getpochi/tools";
+import { useCallback, useMemo, useRef } from "react";
 import { displayModelToLLM } from "./display-model-to-llm";
 
 export function useLiveChatKitGetters({
@@ -55,10 +55,16 @@ export function useLiveChatKitGetters({
   const customAgentsRef = useLatest(customAgents);
 
   const { modelList } = useModelList(true);
-  const modelIdsRef = useLatest(modelList?.map((m) => m.id));
+  const modelOptions = useMemo(
+    () => modelList?.map(({ id, name }) => ({ id, name })),
+    [modelList],
+  );
+  const modelOptionsRef = useLatest(modelOptions);
   // Snapshot once per task panel (once non-empty) so mid-task model list
-  // changes don't bust the cached system+tools prefix.
-  const modelsCacheRef = useRef<string[] | undefined>(undefined);
+  // changes don't bust the cached system+tools prefix. A top-level task
+  // cannot send before the model list loads (it needs a selected model), so
+  // the first request already carries the snapshot.
+  const modelsCacheRef = useRef<NewTaskModelOption[] | undefined>(undefined);
 
   const { skills } = useSkills(true);
   const skillsRef = useLatest(skills);
@@ -167,13 +173,13 @@ export function useLiveChatKitGetters({
     // biome-ignore lint/correctness/useExhaustiveDependencies(customAgentsRef.current): customAgentsRef is ref.
     getCustomAgents: useCallback(() => customAgentsRef.current, []),
 
-    // biome-ignore lint/correctness/useExhaustiveDependencies(modelIdsRef.current): modelIdsRef is ref.
+    // biome-ignore lint/correctness/useExhaustiveDependencies(modelOptionsRef.current): modelOptionsRef is ref.
     getModels: useCallback(() => {
       if (modelsCacheRef.current) return modelsCacheRef.current;
-      const ids = modelIdsRef.current;
-      if (ids && ids.length > 0) {
-        modelsCacheRef.current = ids;
-        return ids;
+      const options = modelOptionsRef.current;
+      if (options && options.length > 0) {
+        modelsCacheRef.current = options;
+        return options;
       }
       return undefined;
     }, []),

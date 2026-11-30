@@ -202,13 +202,14 @@ function Chat({
     taskId: uid,
   });
 
-  useRestoreTaskModel(
+  const { isRestoring: isRestoringModel } = useRestoreTaskModel({
     task,
     info,
     isModelsLoading,
-    updateSelectedModelId,
     models,
-  );
+    selectedModelId: selectedModel?.id,
+    updateSelectedModelId,
+  });
 
   const { autoApproveActive, autoApproveSettings } = useAutoApprove({
     autoApproveGuard: autoApproveGuard.current === "auto",
@@ -449,6 +450,8 @@ function Chat({
       messages.length === 1 &&
       !isModelsLoading &&
       !!selectedModel &&
+      // Start a spawned task on the model it was asked to run with.
+      !isRestoringModel &&
       info.type !== "fork-task" &&
       (!isSubTask || (!!subtask && !isCustomAgentLoading)),
     task,
