@@ -289,6 +289,35 @@ describe("TaskDataStore background job notifications", () => {
   });
 });
 
+describe("TaskDataStore spawnedBy ownership metadata", () => {
+  it("persists spawnedBy per task across reloads and isolates sibling tasks", async () => {
+    let persisted: Record<string, unknown> = {};
+    const context = {
+      globalState: {
+        get: () => persisted,
+        update: async (_key: string, value: Record<string, unknown>) => {
+          persisted = value;
+        },
+      },
+    } as unknown as vscode.ExtensionContext;
+
+    const store = new TaskDataStore(context);
+    assert.strictEqual(store.getSpawnedBy("child-1"), undefined);
+
+    await store.setSpawnedBy("child-1", {
+      parentTaskId: "parent-1",
+      cwd: "/repo.worktree/child-1",
+    });
+
+    const reloaded = new TaskDataStore(context);
+    assert.deepStrictEqual(reloaded.getSpawnedBy("child-1"), {
+      parentTaskId: "parent-1",
+      cwd: "/repo.worktree/child-1",
+    });
+    assert.strictEqual(reloaded.getSpawnedBy("other-task"), undefined);
+  });
+});
+
 function notification(backgroundJobId: string): BackgroundJobNotification {
   return {
     kind: "command",

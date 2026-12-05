@@ -114,6 +114,8 @@ import {
   type ResourceURI,
   type Review,
   type RuleFile,
+  type SendMessageToTaskParams,
+  type SendMessageToTaskResult,
   type SessionState,
   type SkillFile,
   type TaskArchivedParams,
@@ -172,7 +174,8 @@ import {
 } from "../terminal-link-provider/url-utils";
 // biome-ignore lint/style/useImportType: needed for dependency injection
 import { TerminalState } from "../terminal/terminal-state";
-import { PochiTaskEditorProvider } from "./webview-panel";
+import { routeSendMessageToTask } from "./send-message-to-task";
+import { PochiTaskEditorProvider, PochiWebviewPanel } from "./webview-panel";
 import { PochiWebviewStandalonePanel } from "./webview-standalone-panel";
 import {
   openWidgetPreview as openWidgetPreviewPanel,
@@ -180,6 +183,7 @@ import {
 } from "./widget-html-actions";
 
 const logger = getLogger("VSCodeHostImpl");
+const ReopeningTaskPanels = new Map<string, Promise<void>>();
 
 @scoped(Lifecycle.ContainerScoped)
 @injectable()
@@ -1029,6 +1033,37 @@ export class VSCodeHostImpl implements VSCodeHostApi, vscode.Disposable {
       ...options,
       preview: isPochiLayoutEnabled ? options?.preview : false,
     });
+    if (params.type === "new-task" && params.uid && params.spawnedByTaskId) {
+      await this.taskStateStore.setSpawnedBy(params.uid, {
+        parentTaskId: params.spawnedByTaskId,
+        cwd: params.cwd,
+      });
+    }
+  };
+
+  sendMessageToTask = async (
+    params: SendMessageToTaskParams,
+  ): Promise<SendMessageToTaskResult> => {
+    try {
+      return await routeSendMessageToTask(params, {
+        getSpawnedBy: (taskId) => this.taskStateStore.getSpawnedBy(taskId),
+        hasPanel: (taskId) => PochiWebviewPanel.hasPanel(taskId),
+        reopenPanel: (taskId, cwd) =>
+          PochiTaskEditorProvider.openTaskEditor(
+            { type: "open-task", uid: taskId, cwd },
+            { preview: false, background: true },
+          ),
+        deliverToPanel: (taskId, deliverParams, timeoutMs) =>
+          PochiWebviewPanel.deliverExternalMessage(
+            taskId,
+            deliverParams,
+            timeoutMs,
+          ),
+        reopeningPanels: ReopeningTaskPanels,
+      });
+    } catch (error) {
+      return { error: toErrorMessage(error) };
+    }
   };
 
   openBrowserAgentSettingsPanel: VSCodeHostApi["openBrowserAgentSettingsPanel"] =

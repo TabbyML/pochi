@@ -12,8 +12,12 @@ export type { ExecuteCommandResult } from "./types/execution";
 export type { ResourceURI } from "./types/common";
 export type { SessionState, WorkspaceState } from "./types/session";
 export type {
+  DeliverExternalMessageParams,
   PochiTaskInfo,
   PochiTaskParams,
+  SendMessageToTaskParams,
+  SendMessageToTaskResult,
+  SpawnedTaskMetadata,
   TaskState,
   TaskStates,
   McpConfigOverride,

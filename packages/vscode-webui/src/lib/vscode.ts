@@ -1,6 +1,14 @@
-import { type AutoMemoryManager, getLogger } from "@getpochi/common";
+import {
+  type AutoMemoryManager,
+  getLogger,
+  toErrorMessage,
+} from "@getpochi/common";
 import { validateTaskFilePath } from "@getpochi/common/pochi-file-system";
-import type { TerminalTextSelection } from "@getpochi/common/vscode-webui-bridge";
+import type {
+  DeliverExternalMessageParams,
+  SendMessageToTaskResult,
+  TerminalTextSelection,
+} from "@getpochi/common/vscode-webui-bridge";
 import {
   type ExecuteCommandResult,
   type VSCodeHostApi,
@@ -54,6 +62,50 @@ export function setAddTerminalContext(impl: AddTerminalContextFn | null) {
       resolveAddTerminalContextReady = resolve;
     });
   }
+}
+
+const DefaultDeliverExternalMessageTimeoutMs = 15_000;
+
+type DeliverExternalMessageFn = (
+  params: DeliverExternalMessageParams,
+) => Promise<SendMessageToTaskResult>;
+let deliverExternalMessageImpl: DeliverExternalMessageFn | null = null;
+const deliverExternalMessageWaiters = new Set<
+  (impl: DeliverExternalMessageFn) => void
+>();
+
+export function setDeliverExternalMessage(
+  impl: DeliverExternalMessageFn | null,
+) {
+  deliverExternalMessageImpl = impl;
+  if (!impl) return;
+  for (const resolve of [...deliverExternalMessageWaiters]) {
+    deliverExternalMessageWaiters.delete(resolve);
+    resolve(impl);
+  }
+}
+
+function waitForDeliverExternalMessage(
+  timeoutMs: number,
+): Promise<DeliverExternalMessageFn> {
+  if (deliverExternalMessageImpl) {
+    return Promise.resolve(deliverExternalMessageImpl);
+  }
+  return new Promise<DeliverExternalMessageFn>((resolve, reject) => {
+    const onReady = (impl: DeliverExternalMessageFn) => {
+      clearTimeout(timer);
+      resolve(impl);
+    };
+    const timer = setTimeout(() => {
+      deliverExternalMessageWaiters.delete(onReady);
+      reject(
+        new Error(
+          `Timed out waiting for target task chat to become ready (${timeoutMs}ms).`,
+        ),
+      );
+    }, timeoutMs);
+    deliverExternalMessageWaiters.add(onReady);
+  });
 }
 
 let vscodeApi: WebviewApi<unknown> | undefined | null = undefined;
@@ -136,6 +188,7 @@ function createVSCodeHost(): VSCodeHostApi {
         "readCustomAgents",
         "readSkills",
         "openTaskInPanel",
+        "sendMessageToTask",
         "openBrowserAgentSettingsPanel",
         "sendTaskNotification",
         "onTaskUpdated",
@@ -181,6 +234,22 @@ function createVSCodeHost(): VSCodeHostApi {
           const impl =
             addTerminalContextImpl ?? (await addTerminalContextReady);
           impl(selection);
+        },
+
+        async deliverExternalMessage(params) {
+          try {
+            const timeoutMs =
+              params.timeoutMs ?? DefaultDeliverExternalMessageTimeoutMs;
+            const startedAt = Date.now();
+            const impl = await waitForDeliverExternalMessage(timeoutMs);
+            const remainingMs = Math.max(
+              1,
+              timeoutMs - (Date.now() - startedAt),
+            );
+            return await impl({ ...params, timeoutMs: remainingMs });
+          } catch (error) {
+            return { error: toErrorMessage(error) };
+          }
         },
 
         openTaskList() {

@@ -16,6 +16,7 @@ import type {
 import type {
   McpConfigOverride,
   QueuedUserInputRecord,
+  SpawnedTaskMetadata,
 } from "@getpochi/common/vscode-webui-bridge";
 import { computed, signal } from "@preact/signals-core";
 import * as runExclusive from "run-exclusive";
@@ -32,6 +33,7 @@ type TaskStateData = {
   backgroundTaskState?: BackgroundTaskState;
   backgroundJobNotifications?: BackgroundJobNotificationQueueEntry[];
   queuedUserInputs?: QueuedUserInputRecord[];
+  spawnedBy?: SpawnedTaskMetadata;
   // unix timestamp in milliseconds
   updatedAt: number;
 };
@@ -345,5 +347,16 @@ export class TaskDataStore {
 
   getBackgroundTaskStateSignal(taskId: string) {
     return computed(() => this.state.value[taskId]?.backgroundTaskState);
+  }
+
+  getSpawnedBy(taskId: string): SpawnedTaskMetadata | undefined {
+    return this.getTaskState(taskId)?.spawnedBy;
+  }
+
+  async setSpawnedBy(
+    taskId: string,
+    spawnedBy: SpawnedTaskMetadata,
+  ): Promise<void> {
+    await this.saveTaskState(taskId, { spawnedBy });
   }
 }

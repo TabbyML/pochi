@@ -53,6 +53,7 @@ import {
   type PendingInputController,
   useChatSubmit,
 } from "../hooks/use-chat-submit";
+import { useExternalMessageReceiver } from "../hooks/use-external-message-receiver";
 import { useInlineCompactTask } from "../hooks/use-inline-compact-task";
 import { useNewCompactTask } from "../hooks/use-new-compact-task";
 import { toDraftMessage } from "../hooks/use-pending-input-sink";
@@ -228,6 +229,7 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
   const blockingState = useBlockingOperations(blockingOperations);
 
   const {
+    isAboutToExecuteWithAutoApprove,
     isRunning,
     isSubmitEnabled,
     isStopEnabled,
@@ -286,6 +288,24 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
     taskId,
     isTodoMode: todoModeSelected,
     onTodoModeSubmitted: resetTodoMode,
+  });
+
+  useExternalMessageReceiver({
+    taskId,
+    isSubTask,
+    isLoading,
+    isAboutToExecuteWithAutoApprove,
+    allowSendMessage,
+    isBlockingBusy: blockingState.isBusy,
+    isModelsLoading,
+    isModelValid: !!selectedModel,
+    taskStatus: task?.status,
+    pendingApproval,
+    messages,
+    pendingInput,
+    pendingInputController,
+    stopChat: chat.stop,
+    sendPendingInput,
   });
 
   const chatInputFormRef = useRef<ChatInputFormHandle>(null);

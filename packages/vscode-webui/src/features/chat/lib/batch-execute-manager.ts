@@ -46,6 +46,11 @@ export class BatchExecuteManager {
     return this.queues.get(taskId)?.abort(reason);
   }
 
+  /** Skip queued tool calls that have not started yet while running calls finish. */
+  interrupt(taskId: string, reason: ToolCallCancelReason = "steered"): boolean {
+    return this.queues.get(taskId)?.interrupt(reason) ?? false;
+  }
+
   async stop(taskId: string, reason: ToolCallCancelReason = "user-abort") {
     const running = this.active.get(taskId);
     await this.abort(taskId, reason);

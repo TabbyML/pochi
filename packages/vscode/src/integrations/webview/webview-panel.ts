@@ -6,9 +6,11 @@ import { getLogger, toErrorMessage } from "@getpochi/common";
 import { BrowserSessionStore } from "@getpochi/common/browser";
 import { decodeStoreId } from "@getpochi/common/store-id-utils";
 import {
+  type DeliverExternalMessageParams,
   type PochiTaskInfo,
   type PochiTaskParams,
   type ResourceURI,
+  type SendMessageToTaskResult,
   type TerminalTextSelection,
   type VSCodeHostApi,
   getTaskDisplayTitle,
@@ -45,6 +47,10 @@ export class PochiWebviewPanel
 {
   // Map of active panels, key is the task UID
   private static panels = new Map<string, PochiWebviewPanel>();
+  private static panelWaiters = new Map<
+    string,
+    Set<(panel: PochiWebviewPanel) => void>
+  >();
   private readonly panel: vscode.WebviewPanel;
 
   constructor(
@@ -60,8 +66,15 @@ export class PochiWebviewPanel
     super(sessionId, context, events, pochiConfiguration, vscodeHost);
     this.panel = panel;
 
-    // Push to static map
+    // Push to static map and wake any waiters awaiting this panel
     PochiWebviewPanel.panels.set(info.uid, this);
+    const waiters = PochiWebviewPanel.panelWaiters.get(info.uid);
+    if (waiters) {
+      PochiWebviewPanel.panelWaiters.delete(info.uid);
+      for (const resolve of waiters) {
+        resolve(this);
+      }
+    }
 
     // Set webview options
     this.panel.webview.options = {
@@ -120,6 +133,105 @@ export class PochiWebviewPanel
     return PochiWebviewPanel.panels
       .get(taskId)
       ?.webviewHost?.readTaskOutput(taskId);
+  }
+
+  static hasPanel(uid: string): boolean {
+    return PochiWebviewPanel.panels.has(uid);
+  }
+
+  static waitForPanel(
+    uid: string,
+    timeoutMs = 15_000,
+  ): Promise<PochiWebviewPanel> {
+    const existing = PochiWebviewPanel.panels.get(uid);
+    if (existing) {
+      return Promise.resolve(existing);
+    }
+    return new Promise<PochiWebviewPanel>((resolve, reject) => {
+      let waiters = PochiWebviewPanel.panelWaiters.get(uid);
+      if (!waiters) {
+        waiters = new Set();
+        PochiWebviewPanel.panelWaiters.set(uid, waiters);
+      }
+      const onReady = (panel: PochiWebviewPanel) => {
+        clearTimeout(timer);
+        resolve(panel);
+      };
+      const timer = setTimeout(() => {
+        const current = PochiWebviewPanel.panelWaiters.get(uid);
+        current?.delete(onReady);
+        if (current?.size === 0) {
+          PochiWebviewPanel.panelWaiters.delete(uid);
+        }
+        reject(
+          new Error(
+            `Timed out waiting for target task panel "${uid}" to open (${timeoutMs}ms).`,
+          ),
+        );
+      }, timeoutMs);
+      waiters.add(onReady);
+    });
+  }
+
+  static async deliverExternalMessage(
+    uid: string,
+    params: DeliverExternalMessageParams,
+    timeoutMs = 15_000,
+  ): Promise<SendMessageToTaskResult> {
+    const deadline = Date.now() + timeoutMs;
+    const remaining = () => Math.max(1, deadline - Date.now());
+
+    const panel = await PochiWebviewPanel.waitForPanel(uid, remaining());
+    const webviewHost = await panel.waitForWebviewHost(remaining());
+
+    return new Promise<SendMessageToTaskResult>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        unsubscribeDispose();
+      };
+      const unsubscribeDispose = panel.onDisposed(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(
+          new Error(
+            `Target task panel "${uid}" was closed while delivering the message.`,
+          ),
+        );
+      });
+      const deliveryBudgetMs = remaining();
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(
+          new Error(
+            `Timed out delivering message to target task "${uid}" (${timeoutMs}ms).`,
+          ),
+        );
+      }, deliveryBudgetMs);
+
+      webviewHost
+        .deliverExternalMessage({
+          ...params,
+          timeoutMs: deliveryBudgetMs,
+        })
+        .then(
+          (result) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(result);
+          },
+          (error) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(error);
+          },
+        );
+    });
   }
 
   /**

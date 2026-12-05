@@ -1,4 +1,4 @@
-import type { Todo } from "@getpochi/tools";
+import type { SendMessageStatus, Todo } from "@getpochi/tools";
 import type {
   ActiveSelection,
   PastedTextFile,
@@ -36,6 +36,8 @@ export type PochiTaskParams = { cwd: string } & (
       invokedCustomAgents?: string[];
       terminalContextSelections?: TerminalTextSelection[];
       mcpConfigOverride?: McpConfigOverride;
+      /** Task ID of the caller that spawned this independent top-level task via `newTask({ spawn: "task" })`. */
+      spawnedByTaskId?: string;
     }
   | {
       type: "fork-task";
@@ -95,3 +97,38 @@ export type TaskPinnedParams = {
   taskId: string;
   pinned: boolean;
 };
+
+/** Ownership metadata stored for a top-level task created via `newTask({ spawn: "task" })`. */
+export type SpawnedTaskMetadata = {
+  parentTaskId: string;
+  cwd: string;
+};
+
+export type SendMessageToTaskParams = {
+  targetTaskId: string;
+  senderTaskId: string;
+  message: string;
+  interrupt?: boolean;
+};
+
+export type DeliverExternalMessageParams = {
+  taskId: string;
+  message: string;
+  interrupt?: boolean;
+  /** Remaining host deadline budget (ms) so timed-out calls cannot deliver late. */
+  timeoutMs?: number;
+};
+
+export type SendMessageToTaskResult =
+  | {
+      success: true;
+      status: SendMessageStatus;
+      taskId: string;
+    }
+  | {
+      /**
+       * Serialized failure reason returned by value so error messages survive
+       * VS Code `webview.postMessage` (which drops non-enumerable `Error.message`).
+       */
+      error: string;
+    };

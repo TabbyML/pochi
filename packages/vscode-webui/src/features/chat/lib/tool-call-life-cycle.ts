@@ -11,6 +11,7 @@ import {
   getSubAgentBackgroundJobId,
   getSubagentTranscriptPath,
   isTopLevelTaskSpawn,
+  parseBackgroundJobId,
   shouldRunSubAgentInBackground,
   toErrorMessage,
 } from "@getpochi/common";
@@ -57,6 +58,7 @@ type NewTaskReturnType = {
 /** newTask started a top-level task, which never reports back to this call. */
 type SpawnedTaskReturnType = {
   spawned: true;
+  taskId: string;
   result: string;
 };
 type SubagentWorktree = { path: string; branch: string };
@@ -87,11 +89,12 @@ export type CompleteReason =
   | "execute-finish"
   | "user-reject"
   | "user-abort"
-  | "previous-tool-call-failed";
+  | "previous-tool-call-failed"
+  | "steered";
 
 type AbortReason = Extract<
   CompleteReason,
-  "user-abort" | "previous-tool-call-failed"
+  "user-abort" | "previous-tool-call-failed" | "steered"
 >;
 
 type AbortFunctionType = AbortController["abort"];
@@ -286,14 +289,12 @@ export class ManagedToolCallLifeCycle
         message: string;
         interrupt?: boolean;
       };
-      executePromise = BackgroundJobManager.forStore(this.store).sendMessage(
+      executePromise = this.sendMessageToTarget({
         taskId,
-        options?.taskId ?? "",
-        {
-          message,
-          interrupt,
-        },
-      );
+        senderTaskId: options?.taskId ?? "",
+        message,
+        interrupt,
+      });
     } else if (
       this.toolName === "executeCommand" &&
       options?.builtinSubAgentInfo?.type === "browser"
@@ -439,6 +440,7 @@ export class ManagedToolCallLifeCycle
           cwd,
           prompt: args.prompt,
           ...(args.model ? { modelId: args.model } : {}),
+          ...(options.taskId ? { spawnedByTaskId: options.taskId } : {}),
         },
         { preview: false, background: true },
       );
@@ -453,8 +455,60 @@ export class ManagedToolCallLifeCycle
     }
     return {
       spawned: true,
+      taskId: uid,
       result: createTopLevelTaskStartedResult(uid, worktree),
     };
+  }
+
+  private sendMessageToTarget({
+    taskId,
+    senderTaskId,
+    message,
+    interrupt,
+  }: {
+    taskId: string;
+    senderTaskId: string;
+    message: string;
+    interrupt?: boolean;
+  }) {
+    const parsedKind = parseBackgroundJobId(taskId);
+    if (taskId && senderTaskId && taskId === senderTaskId) {
+      return Promise.reject(
+        new Error("A task cannot send a message to itself."),
+      );
+    }
+    // Preserve BackgroundJobManager validation & execution for prefixed job IDs
+    // (bgjob-task-*, bgjob-cmd-*, bgjob-monitor-*, terminal) and tasks living in
+    // this store (background subagents, fork agents, foreground subtasks).
+    if (
+      parsedKind !== undefined ||
+      this.store.query(catalog.queries.makeTaskQuery(taskId))
+    ) {
+      return BackgroundJobManager.forStore(this.store).sendMessage(
+        taskId,
+        senderTaskId,
+        {
+          message,
+          interrupt,
+        },
+      );
+    }
+    if (!message.trim()) {
+      return Promise.reject(new Error("The message is empty."));
+    }
+    return vscodeHost
+      .sendMessageToTask({
+        targetTaskId: taskId,
+        senderTaskId,
+        message,
+        interrupt,
+      })
+      .then((result) => {
+        if ("error" in result) {
+          throw new Error(result.error);
+        }
+        return result;
+      });
   }
 
   addResult(result: unknown): void {
@@ -608,7 +662,7 @@ export class ManagedToolCallLifeCycle
     } else if (this.toolName === "newTask" && isSpawnedTaskResult(result)) {
       this.transitTo("execute", {
         type: "complete",
-        result: { result: result.result },
+        result: { result: result.result, taskId: result.taskId },
         reason: "execute-finish",
       });
     } else if (

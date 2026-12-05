@@ -76,7 +76,8 @@ export function createBatchedToolCallFromLifecycle({
       ): BatchedToolCallResult => {
         if (
           complete.reason === "user-abort" ||
-          complete.reason === "previous-tool-call-failed"
+          complete.reason === "previous-tool-call-failed" ||
+          complete.reason === "steered"
         ) {
           return {
             kind: "cancelled",
@@ -131,8 +132,7 @@ export function createBatchedToolCallFromLifecycle({
       });
     },
     cancel: (reason: ToolCallCancelReason) => {
-      // Only background tasks steer; a chat page never interrupts its queue.
-      lifecycle.abort(reason === "steered" ? "user-abort" : reason);
+      lifecycle.abort(reason);
     },
   };
 }

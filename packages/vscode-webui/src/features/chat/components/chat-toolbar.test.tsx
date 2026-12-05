@@ -68,6 +68,9 @@ const attachmentUploadMocks = vi.hoisted(() => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
+vi.mock("../hooks/use-external-message-receiver", () => ({
+  useExternalMessageReceiver: vi.fn(),
+}));
 vi.mock("@/lib/hooks/use-background-commands", () => ({
   useBackgroundCommands: () => ({ backgroundCommands: {}, show: vi.fn() }),
 }));
