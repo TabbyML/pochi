@@ -417,7 +417,7 @@ describe("openTaskWithOwnership", () => {
           spawnedByTaskId: "parent-1",
         },
         {
-          setSpawnedBy: sinon.stub().resolves(),
+          setSpawnedBy: sinon.stub().resolves(true),
           clearSpawnedBy,
           openEditor: sinon.stub().rejects(new Error("editor failed")),
         },
@@ -430,6 +430,52 @@ describe("openTaskWithOwnership", () => {
       "child-2",
       { parentTaskId: "parent-1", cwd: "/repo.worktree/child-2" },
     ]);
+  });
+
+  it("does not roll back prior ownership when a repeat open fails", async () => {
+    const clearSpawnedBy = sinon.stub().resolves();
+    await assert.rejects(
+      openTaskWithOwnership(
+        {
+          type: "new-task",
+          uid: "child-existing",
+          cwd: "/repo",
+          spawnedByTaskId: "parent-1",
+        },
+        {
+          setSpawnedBy: sinon.stub().resolves(false),
+          clearSpawnedBy,
+          openEditor: sinon.stub().rejects(new Error("repeat open failed")),
+        },
+      ),
+      /repeat open failed/,
+    );
+
+    assert.strictEqual(clearSpawnedBy.called, false);
+  });
+
+  it("rejects claiming an already-open unowned task panel", async () => {
+    const setSpawnedBy = sinon.stub().resolves(true);
+    const openEditor = sinon.stub().resolves();
+    await assert.rejects(
+      openTaskWithOwnership(
+        {
+          type: "new-task",
+          uid: "ordinary-open",
+          cwd: "/repo",
+          spawnedByTaskId: "parent-1",
+        },
+        {
+          isExistingUnownedTask: () => true,
+          setSpawnedBy,
+          clearSpawnedBy: sinon.stub().resolves(),
+          openEditor,
+        },
+      ),
+      /already exists without parent ownership/,
+    );
+    assert.strictEqual(setSpawnedBy.called, false);
+    assert.strictEqual(openEditor.called, false);
   });
 });
 

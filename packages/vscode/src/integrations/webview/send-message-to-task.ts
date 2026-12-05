@@ -183,7 +183,12 @@ export function bindPanelOwnershipHostApi(
 export async function openTaskWithOwnership(
   params: PochiTaskParams,
   deps: {
-    setSpawnedBy(taskId: string, metadata: SpawnedTaskMetadata): Promise<void>;
+    isExistingUnownedTask?(taskId: string): boolean;
+    /** Returns `true` when ownership was newly created by this call. */
+    setSpawnedBy(
+      taskId: string,
+      metadata: SpawnedTaskMetadata,
+    ): Promise<boolean>;
     clearSpawnedBy(
       taskId: string,
       expected: SpawnedTaskMetadata,
@@ -202,13 +207,22 @@ export async function openTaskWithOwnership(
           },
         }
       : undefined;
+  let createdOwnership = false;
   if (spawnedBy) {
-    await deps.setSpawnedBy(spawnedBy.taskId, spawnedBy.metadata);
+    if (deps.isExistingUnownedTask?.(spawnedBy.taskId)) {
+      throw new Error(
+        `Task "${spawnedBy.taskId}" already exists without parent ownership.`,
+      );
+    }
+    createdOwnership = await deps.setSpawnedBy(
+      spawnedBy.taskId,
+      spawnedBy.metadata,
+    );
   }
   try {
     await deps.openEditor();
   } catch (error) {
-    if (spawnedBy) {
+    if (spawnedBy && createdOwnership) {
       await deps
         .clearSpawnedBy(spawnedBy.taskId, spawnedBy.metadata)
         .catch((rollbackError) => {

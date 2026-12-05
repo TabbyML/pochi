@@ -1033,6 +1033,9 @@ export class VSCodeHostImpl implements VSCodeHostApi, vscode.Disposable {
     const isPochiLayoutEnabled =
       !!this.pochiConfiguration.advancedSettings.value.pochiLayout?.enabled;
     await openTaskWithOwnership(params, {
+      isExistingUnownedTask: (taskId) =>
+        PochiWebviewPanel.hasPanel(taskId) &&
+        !this.taskStateStore.getSpawnedBy(taskId),
       setSpawnedBy: (taskId, metadata) =>
         this.taskStateStore.setSpawnedBy(taskId, metadata),
       clearSpawnedBy: (taskId, expected) =>

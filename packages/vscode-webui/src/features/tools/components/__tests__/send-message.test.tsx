@@ -54,7 +54,7 @@ const mocks = vi.hoisted(() => ({
   knownTask: true,
   subagentStatus: "running" as string | undefined,
   referencedTask: undefined as
-    | { id: string; title: string; cwd: string }
+    | { id: string; title: string; cwd: string; parentId?: string | null }
     | undefined,
 }));
 
@@ -317,6 +317,42 @@ describe("SendMessageTool", () => {
       );
       expect(
         screen.getByText("toolInvocation.sendingMessageToTask"),
+      ).toBeTruthy();
+    } finally {
+      mocks.knownTask = true;
+      mocks.subagentStatus = "running";
+      mocks.referencedTask = undefined;
+    }
+  });
+
+  it("keeps subagent labels when history reference belongs to a subtask with parentId", () => {
+    mocks.knownTask = false;
+    mocks.subagentStatus = undefined;
+    mocks.referencedTask = {
+      id: "subtask-in-history",
+      title: "Inspect logs",
+      cwd: "/repo",
+      parentId: "root-task-1",
+    };
+    try {
+      render(
+        <ToolCallLite
+          showStatusIcon={false}
+          tools={[
+            {
+              type: "tool-sendMessage",
+              toolCallId: "call-sub-lite",
+              state: "input-available",
+              input: {
+                taskId: "subtask-in-history",
+                message: "Check stderr too.",
+              },
+            },
+          ]}
+        />,
+      );
+      expect(
+        screen.getByText("toolInvocation.sendingMessageToSubagent"),
       ).toBeTruthy();
     } finally {
       mocks.knownTask = true;

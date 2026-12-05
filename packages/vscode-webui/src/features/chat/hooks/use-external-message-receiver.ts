@@ -208,13 +208,13 @@ export function useExternalMessageReceiver({
       interrupted: boolean,
       deadline: number,
     ): Promise<"flushed" | "queued"> => {
-      const initialMessageCount = latest.current.messages.length;
+      let lastQueuedMessageCount = latest.current.messages.length;
       const assertDeliveredOrThrowRemoved = (): "flushed" => {
         const current = latest.current;
         if (
           current.isLoading ||
           isBatchRunning() ||
-          current.messages.length > initialMessageCount
+          current.messages.length > lastQueuedMessageCount
         ) {
           return "flushed";
         }
@@ -240,18 +240,26 @@ export function useExternalMessageReceiver({
       }
 
       while (!isStale() && Date.now() < deadline) {
+        if (!isStillQueued(queuedId)) {
+          return assertDeliveredOrThrowRemoved();
+        }
         const current = latest.current;
         if (current.isLoading || isBatchRunning()) {
           return "queued";
         }
         const prevPending = current.pendingInput;
+        const prevMessageCount = current.messages.length;
+        // The entry is still queued after these messages appeared (e.g.
+        // reopened-tab history hydration), so advance the baseline per turn to
+        // avoid spinning and to keep removal detection accurate.
+        lastQueuedMessageCount = prevMessageCount;
         try {
           await waitUntil(
             () =>
               !isStillQueued(queuedId) ||
               latest.current.isLoading ||
               isBatchRunning() ||
-              latest.current.messages.length !== initialMessageCount ||
+              latest.current.messages.length !== prevMessageCount ||
               latest.current.pendingInput !== prevPending,
             deadline,
             "Timed out waiting for queued input storage to load.",
@@ -359,6 +367,7 @@ export function useExternalMessageReceiver({
         if (!interrupt) {
           return { success: true, status: "queued", taskId: targetId };
         }
+        const messageCountBeforeStop = state.messages.length;
         state.autoApproveGuard.current = "stop";
         if (state.isLoading) {
           try {
@@ -378,11 +387,15 @@ export function useExternalMessageReceiver({
           );
         } catch (error) {
           // Retract the queued entry if still unconsumed so a caller retry
-          // cannot duplicate the instruction; if it was already consumed while
-          // stopping, acknowledge acceptance instead of reporting failure.
+          // cannot duplicate the instruction; acknowledge acceptance only if
+          // the conversation actually grew while stopping (not if removed).
           const removed =
             latest.current.pendingInputController.removeUserInput(queuedId);
-          if (!removed && !isStillQueued(queuedId)) {
+          if (
+            !removed &&
+            !isStillQueued(queuedId) &&
+            latest.current.messages.length > messageCountBeforeStop
+          ) {
             return { success: true, status: "queued", taskId: targetId };
           }
           throw error;

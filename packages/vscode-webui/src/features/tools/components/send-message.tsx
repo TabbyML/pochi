@@ -35,7 +35,10 @@ export const SendMessageTool: React.FC<ToolProps<"sendMessage">> = ({
   );
   const { task: referencedTask } = useTaskReference(resolvedTaskId);
   const isTopLevelTarget =
-    !!resolvedTaskId && !localTask && referencedTask !== undefined;
+    !!resolvedTaskId &&
+    !localTask &&
+    referencedTask !== undefined &&
+    !referencedTask.parentId;
 
   const error = getToolPartError(tool);
   const status: SendMessageStatus | undefined =

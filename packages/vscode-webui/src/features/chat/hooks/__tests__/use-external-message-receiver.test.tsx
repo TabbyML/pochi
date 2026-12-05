@@ -840,4 +840,96 @@ describe("useExternalMessageReceiver", () => {
 
     await deliveryAssertion;
   });
+
+  it("does not spin when history hydrates while queued storage is still loading, and still detects removal afterward", async () => {
+    const controller = makePendingInputController({
+      flushResults: [false, false],
+    });
+    const sendPendingInput = vi.fn((opts) =>
+      controller.flushPendingInput(opts),
+    );
+    const initialProps = makeProps({
+      messages: [],
+      pendingInputController: controller,
+      pendingInput: controller.pendingInput,
+      sendPendingInput,
+    });
+    const { rerender } = renderHook(
+      (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+      { initialProps },
+    );
+
+    const deliveryAssertion = expect(
+      deliver({
+        taskId: "spawned-1",
+        message: "Follow-up during hydration",
+      }),
+    ).rejects.toThrow(/removed before delivery/);
+
+    await vi.waitFor(() => expect(sendPendingInput).toHaveBeenCalledTimes(1));
+
+    const hydratedMessages = [
+      { id: "m1", role: "user", parts: [{ type: "text", text: "Hi" }] },
+      { id: "m2", role: "assistant", parts: [{ type: "text", text: "Hello" }] },
+    ] as Message[];
+    await act(async () => {
+      rerender({
+        ...initialProps,
+        messages: hydratedMessages,
+        pendingInput: controller.pendingInput,
+      });
+    });
+
+    // Must retry once for the hydration update, never spin in a microtask loop.
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(sendPendingInput).toHaveBeenCalledTimes(2);
+
+    const queuedId = controller.items[0]?.id ?? "";
+    await act(async () => {
+      controller.removeUserInput(queuedId);
+      rerender({
+        ...initialProps,
+        messages: hydratedMessages,
+        pendingInput: controller.pendingInput,
+      });
+    });
+
+    await deliveryAssertion;
+  });
+
+  it("rejects with timeout instead of reporting queued when user removes the entry during a stop wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = makePendingInputController();
+      const props = makeProps({
+        isLoading: true,
+        allowSendMessage: false,
+        pendingInputController: controller,
+        pendingInput: controller.pendingInput,
+      });
+      renderHook(() => useExternalMessageReceiver(props));
+
+      const timedOutAssertion = expect(
+        deliver({
+          taskId: "spawned-1",
+          message: "Steer removed by user",
+          interrupt: true,
+          timeoutMs: 50,
+        }),
+      ).rejects.toThrow(/Timed out waiting for target task/);
+
+      // Flush the delivery queue microtask under fake timers (avoid vi.waitFor polling).
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(controller.items).toHaveLength(1);
+      const queuedId = controller.items[0]?.id ?? "";
+      controller.removeUserInput(queuedId);
+
+      await vi.advanceTimersByTimeAsync(100);
+      await timedOutAssertion;
+      expect(controller.items).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

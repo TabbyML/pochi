@@ -356,9 +356,11 @@ export class TaskDataStore {
   async setSpawnedBy(
     taskId: string,
     spawnedBy: SpawnedTaskMetadata,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let created = false;
     await this.updateTasks((state) => {
-      const existing = state[taskId]?.spawnedBy;
+      const existingState = state[taskId];
+      const existing = existingState?.spawnedBy;
       if (existing) {
         if (
           existing.parentTaskId === spawnedBy.parentTaskId &&
@@ -368,8 +370,20 @@ export class TaskDataStore {
         }
         throw new Error(`Task "${taskId}" already has a recorded parent task.`);
       }
+      if (existingState) {
+        const hasOtherData = Object.entries(existingState).some(
+          ([key, value]) => key !== "updatedAt" && value !== undefined,
+        );
+        if (hasOtherData) {
+          throw new Error(
+            `Task "${taskId}" already exists without parent ownership.`,
+          );
+        }
+      }
+      created = true;
       return { [taskId]: { spawnedBy } };
     });
+    return created;
   }
 
   async clearSpawnedBy(

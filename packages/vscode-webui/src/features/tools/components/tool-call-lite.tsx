@@ -383,7 +383,9 @@ function SendMessageLiteTool({
     isPrefixedSubagent ? "" : targetId,
   );
   const label =
-    !isPrefixedSubagent && referencedTask !== undefined
+    !isPrefixedSubagent &&
+    referencedTask !== undefined &&
+    !referencedTask.parentId
       ? t("toolInvocation.sendingMessageToTask")
       : t("toolInvocation.sendingMessageToSubagent");
   return <span className="ml-2">{label}</span>;
