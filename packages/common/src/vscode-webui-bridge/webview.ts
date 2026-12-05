@@ -44,7 +44,12 @@ import type {
 import type { CreateWorktreeOptions, GithubIssue } from "./types/git";
 import type { DisplayModel } from "./types/model";
 import type { PochiCredentials } from "./types/pochi";
-import type { QueuedUserInputRecord } from "./types/task";
+import type {
+  DeliverExternalMessageParams,
+  QueuedUserInputRecord,
+  SendMessageToTaskParams,
+  SendMessageToTaskResult,
+} from "./types/task";
 import type { VSCodeSettings } from "./types/vscode-settings";
 
 export type BackgroundCommands = Record<
@@ -451,6 +456,14 @@ export interface VSCodeHostApi {
     },
   ): Promise<void>;
 
+  /**
+   * Routes a follow-up or steering message from `senderTaskId` to an
+   * independent top-level task (`targetTaskId`) that it previously spawned.
+   */
+  sendMessageToTask(
+    params: SendMessageToTaskParams,
+  ): Promise<SendMessageToTaskResult>;
+
   openBrowserAgentSettingsPanel(): void;
 
   sendTaskNotification(
@@ -635,4 +648,12 @@ export interface WebviewHostApi {
    * the webview hasn't finished initializing yet).
    */
   addTerminalContext(selection: TerminalTextSelection): Promise<void>;
+
+  /**
+   * Delivers a follow-up or steering message sent by the parent task that
+   * spawned this top-level task tab.
+   */
+  deliverExternalMessage(
+    params: DeliverExternalMessageParams,
+  ): Promise<SendMessageToTaskResult>;
 }
