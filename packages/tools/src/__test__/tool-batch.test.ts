@@ -482,6 +482,51 @@ describe("ToolCallQueue.interrupt", () => {
       "Tool call was skipped because a new instruction interrupted this step.",
     );
   });
+
+  it("stops launching queued items within a concurrent batch beyond the concurrency limit", async () => {
+    const { MaxToolCallConcurrency } = await import("../constants");
+    const { ToolCallQueue } = await import("../utils/tool-batch");
+    const queue = new ToolCallQueue();
+    const total = MaxToolCallConcurrency + 1;
+    const resolvers: Array<() => void> = [];
+    const startedIds: string[] = [];
+    const cancelledIds: Array<{ id: string; reason: string }> = [];
+
+    for (let i = 0; i < total; i++) {
+      const id = `read-${i}`;
+      queue.enqueue({
+        toolCallId: id,
+        toolName: "readFile",
+        input: { path: `file-${i}.ts` },
+        run: async () => {
+          startedIds.push(id);
+          await new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          });
+          return { kind: "success" };
+        },
+        cancel: (reason) => {
+          cancelledIds.push({ id, reason });
+        },
+      });
+    }
+
+    const running = queue.start();
+    // All `MaxToolCallConcurrency` worker slots start synchronously.
+    expect(startedIds).toHaveLength(MaxToolCallConcurrency);
+
+    expect(queue.interrupt("steered")).toBe(true);
+    for (const resolve of resolvers) {
+      resolve();
+    }
+    await running;
+
+    expect(startedIds).toHaveLength(MaxToolCallConcurrency);
+    expect(startedIds).not.toContain(`read-${MaxToolCallConcurrency}`);
+    expect(cancelledIds).toEqual([
+      { id: `read-${MaxToolCallConcurrency}`, reason: "steered" },
+    ]);
+  });
 });
 
 describe("ToolCallQueue.interrupt with nothing left to skip", () => {

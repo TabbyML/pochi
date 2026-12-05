@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   }),
   autoApproveGuard: { current: "auto" as "auto" | "stop" | "manual" },
   isExecuting: false,
+  isBatchActive: vi.fn(() => false),
   interruptBatch: vi.fn(() => false),
 }));
 
@@ -47,7 +48,10 @@ vi.mock("@/lib/vscode", () => ({
 vi.mock("../../lib/chat-state", () => ({
   useAutoApproveGuard: () => mocks.autoApproveGuard,
   useToolCallLifeCycle: () => ({ isExecuting: mocks.isExecuting }),
-  useBatchExecuteManager: () => ({ interrupt: mocks.interruptBatch }),
+  useBatchExecuteManager: () => ({
+    interrupt: mocks.interruptBatch,
+    isActive: mocks.isBatchActive,
+  }),
 }));
 
 function makePendingInputController(options?: {
@@ -128,6 +132,7 @@ describe("useExternalMessageReceiver", () => {
     mocks.registeredHandler = null;
     mocks.autoApproveGuard.current = "auto";
     mocks.isExecuting = false;
+    mocks.isBatchActive.mockReturnValue(false);
     mocks.interruptBatch.mockReturnValue(false);
   });
 
@@ -541,5 +546,298 @@ describe("useExternalMessageReceiver", () => {
     await expect(hanging).rejects.toThrow(
       /unmounted before delivery completed/,
     );
+  });
+
+  it("defers enqueueing while a freshly spawned task is committing its initial seed prompt", async () => {
+    const initialProps = makeProps({
+      isSeedInitializing: true,
+      taskStatus: undefined,
+      messages: [],
+    });
+    const { rerender } = renderHook(
+      (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+      { initialProps },
+    );
+
+    const pending = deliver({
+      taskId: "spawned-1",
+      message: "Also check edge cases.",
+    });
+
+    // Must not enqueue or flush before the seed prompt is committed.
+    expect(initialProps.controller.items).toHaveLength(0);
+    expect(initialProps.sendPendingInput).not.toHaveBeenCalled();
+
+    const seedMessage = {
+      id: "seed-1",
+      role: "user",
+      parts: [{ type: "text", text: "Original spawn prompt" }],
+    } as Message;
+
+    await act(async () => {
+      rerender({
+        ...initialProps,
+        isSeedInitializing: false,
+        taskStatus: "pending-model",
+        messages: [seedMessage],
+      });
+    });
+
+    const result = await pending;
+    expect(result).toEqual({
+      success: true,
+      status: "queued",
+      taskId: "spawned-1",
+    });
+    expect(initialProps.sendPendingInput).not.toHaveBeenCalled();
+    expect(initialProps.controller.items).toHaveLength(1);
+  });
+
+  it("rejects queued follow-up deliveries on unmount without enqueueing to a detached controller", async () => {
+    let finishFirstStop: (() => void) | undefined;
+    const stopChat = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishFirstStop = resolve;
+        }),
+    );
+    const props = makeProps({
+      isLoading: true,
+      allowSendMessage: false,
+      stopChat,
+    });
+    const { unmount } = renderHook(() => useExternalMessageReceiver(props));
+
+    const firstAssertion = expect(
+      deliver({
+        taskId: "spawned-1",
+        message: "First steer",
+        interrupt: true,
+      }),
+    ).rejects.toThrow(/unmounted before delivery completed/);
+    const secondAssertion = expect(
+      deliver({
+        taskId: "spawned-1",
+        message: "Second queued behind first",
+        interrupt: false,
+      }),
+    ).rejects.toThrow(/unmounted before delivery completed/);
+
+    await vi.waitFor(() => expect(stopChat).toHaveBeenCalledOnce());
+    expect(props.controller.items).toHaveLength(1);
+
+    unmount();
+    finishFirstStop?.();
+
+    await Promise.all([firstAssertion, secondAssertion]);
+    // First message was retracted on unmount; second was never enqueued.
+    expect(props.controller.items).toHaveLength(0);
+  });
+
+  it("expires a queued delivery whose timeout elapses while waiting behind an earlier call", async () => {
+    vi.useFakeTimers();
+    try {
+      let finishFirstStop: (() => void) | undefined;
+      const stopChat = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishFirstStop = resolve;
+          }),
+      );
+      const initialProps = makeProps({
+        isLoading: true,
+        allowSendMessage: false,
+        stopChat,
+      });
+      const { rerender } = renderHook(
+        (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+        { initialProps },
+      );
+
+      const first = deliver({
+        taskId: "spawned-1",
+        message: "First steer",
+        interrupt: true,
+        timeoutMs: 5_000,
+      });
+      const secondAssertion = expect(
+        deliver({
+          taskId: "spawned-1",
+          message: "Short-lived follow-up",
+          interrupt: false,
+          timeoutMs: 50,
+        }),
+      ).rejects.toThrow(/Timed out delivering message/);
+
+      await vi.advanceTimersByTimeAsync(100);
+      finishFirstStop?.();
+      await act(async () => {
+        rerender({
+          ...initialProps,
+          isLoading: false,
+          allowSendMessage: true,
+          taskStatus: "completed",
+        });
+      });
+
+      const firstResult = await first;
+      expect(firstResult.status).toBe("interrupted");
+      await secondAssertion;
+      expect(initialProps.controller.items).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retracts unconsumed queued input when steering stop wait times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const props = makeProps({
+        isLoading: true,
+        allowSendMessage: false,
+      });
+      renderHook(() => useExternalMessageReceiver(props));
+
+      const timedOutAssertion = expect(
+        deliver({
+          taskId: "spawned-1",
+          message: "Steer that times out",
+          interrupt: true,
+          timeoutMs: 50,
+        }),
+      ).rejects.toThrow(/Timed out waiting for target task/);
+
+      await vi.advanceTimersByTimeAsync(100);
+      await timedOutAssertion;
+      expect(props.controller.items).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("steers a synchronously active batch during the approval-to-execution transition instead of flushing", async () => {
+    mocks.isExecuting = false;
+    mocks.isBatchActive.mockReturnValue(true);
+    mocks.interruptBatch.mockReturnValue(true);
+
+    const runCommand = vi.fn();
+    const composerDraft = "Keep this unsent draft intact.";
+    const props = makeProps({
+      pendingApproval: {
+        name: "executeCommand",
+        tool: {
+          type: "tool-executeCommand",
+          toolCallId: "cmd-1",
+          state: "input-available",
+          input: { command: "bun run test" },
+        },
+      } as unknown as PendingApproval,
+    });
+    renderHook(() => useExternalMessageReceiver(props));
+
+    const result = await deliver({
+      taskId: "spawned-1",
+      message: "Skip the remaining commands.",
+      interrupt: true,
+    });
+
+    expect(result).toEqual({
+      success: true,
+      status: "interrupted",
+      taskId: "spawned-1",
+    });
+    expect(mocks.interruptBatch).toHaveBeenCalledWith("spawned-1", "steered");
+    expect(props.sendPendingInput).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(composerDraft).toBe("Keep this unsent draft intact.");
+  });
+
+  it("cancels pending unapproved command on interrupt without running it or touching composer draft", async () => {
+    const commandExecuted = vi.fn();
+    const cancelledToolResults: Array<{ toolCallId: string; reason: string }> =
+      [];
+    const composerDraft = "Review auth checks after tests.";
+    const controller = makePendingInputController();
+    const sendPendingInput = vi.fn(
+      (opts?: { automatic?: boolean; interrupted?: boolean }) => {
+        if (opts?.interrupted) {
+          cancelledToolResults.push({
+            toolCallId: "cmd-pending",
+            reason: "steered",
+          });
+        }
+        return controller.flushPendingInput(opts);
+      },
+    );
+    const props = makeProps({
+      pendingInputController: controller,
+      sendPendingInput,
+      pendingApproval: {
+        name: "executeCommand",
+        tool: {
+          type: "tool-executeCommand",
+          toolCallId: "cmd-pending",
+          state: "input-available",
+          input: { command: "rm -rf build" },
+        },
+      } as unknown as PendingApproval,
+    });
+    renderHook(() => useExternalMessageReceiver(props));
+
+    const queued = await deliver({
+      taskId: "spawned-1",
+      message: "Hold off until I confirm.",
+      interrupt: false,
+    });
+    expect(queued.status).toBe("queued");
+    expect(commandExecuted).not.toHaveBeenCalled();
+    expect(cancelledToolResults).toHaveLength(0);
+    expect(composerDraft).toBe("Review auth checks after tests.");
+
+    const interrupted = await deliver({
+      taskId: "spawned-1",
+      message: "Skip building and inspect package.json instead.",
+      interrupt: true,
+    });
+    expect(interrupted.status).toBe("interrupted");
+    expect(commandExecuted).not.toHaveBeenCalled();
+    expect(cancelledToolResults).toEqual([
+      { toolCallId: "cmd-pending", reason: "steered" },
+    ]);
+    expect(composerDraft).toBe("Review auth checks after tests.");
+  });
+
+  it("rejects instead of reporting resumed if the user removes the queued message before storage loads", async () => {
+    const controller = makePendingInputController({ flushResults: [false] });
+    const initialProps = makeProps({
+      pendingInputController: controller,
+      pendingInput: controller.pendingInput,
+      sendPendingInput: vi.fn((opts) => controller.flushPendingInput(opts)),
+    });
+    const { rerender } = renderHook(
+      (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+      { initialProps },
+    );
+
+    const deliveryAssertion = expect(
+      deliver({
+        taskId: "spawned-1",
+        message: "User will delete me",
+      }),
+    ).rejects.toThrow(/removed before delivery/);
+
+    await vi.waitFor(() => expect(controller.items).toHaveLength(1));
+    const queuedId = controller.items[0]?.id ?? "";
+    expect(queuedId).not.toBe("");
+
+    await act(async () => {
+      controller.removeUserInput(queuedId);
+      rerender({
+        ...initialProps,
+        pendingInput: controller.pendingInput,
+      });
+    });
+
+    await deliveryAssertion;
   });
 });

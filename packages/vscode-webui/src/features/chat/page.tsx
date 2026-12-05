@@ -507,6 +507,21 @@ function Chat({
     t,
   });
 
+  const hasPendingSeedInit =
+    !isSubTask &&
+    !chatKit.inited &&
+    info.type === "new-task" &&
+    Boolean(
+      info.prompt ||
+        (info.todos?.length ?? 0) > 0 ||
+        (info.files?.length ?? 0) > 0 ||
+        (info.pastedTextFiles?.length ?? 0) > 0 ||
+        info.activeSelection ||
+        (info.terminalContextSelections?.length ?? 0) > 0 ||
+        (info.invokedSkills?.length ?? 0) > 0 ||
+        (info.invokedCustomAgents?.length ?? 0) > 0,
+    );
+
   if (initializationError) throw initializationError;
   if (isInitializing) {
     return <ChatSkeleton />;
@@ -563,6 +578,7 @@ function Chat({
           showRenderWidgetFixButton={showRenderWidgetFixButton}
           onUpdateIsPublicShared={chatKit.updateIsPublicShared}
           taskId={uid}
+          isSeedInitializing={hasPendingSeedInit}
           isRepairingMermaid={!!repairingChart}
           mcpConfigOverride={mcpConfigOverride}
           getSystemPrompt={() => chatKit.latestSystemPrompt}

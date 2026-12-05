@@ -298,6 +298,26 @@ describe("SendMessageTool", () => {
       expect(
         screen.getByText("toolInvocation.sentMessageToTaskResumed"),
       ).toBeTruthy();
+
+      render(
+        <ToolCallLite
+          showStatusIcon={false}
+          tools={[
+            {
+              type: "tool-sendMessage",
+              toolCallId: "call-top-lite",
+              state: "input-available",
+              input: {
+                taskId: "spawned-task-1",
+                message: "Resume work.",
+              },
+            },
+          ]}
+        />,
+      );
+      expect(
+        screen.getByText("toolInvocation.sendingMessageToTask"),
+      ).toBeTruthy();
     } finally {
       mocks.knownTask = true;
       mocks.subagentStatus = "running";

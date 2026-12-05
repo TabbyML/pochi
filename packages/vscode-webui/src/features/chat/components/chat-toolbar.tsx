@@ -94,6 +94,7 @@ interface ChatToolbarProps {
   onTodoPausedChange: (paused: boolean) => void;
   onUpdateIsPublicShared?: (isPublicShared: boolean) => void;
   taskId: string;
+  isSeedInitializing?: boolean;
   isRepairingMermaid?: boolean;
   mcpConfigOverride?: McpConfigOverride;
   getSystemPrompt?: () => string | undefined;
@@ -125,6 +126,7 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
   onTodoPausedChange,
   onUpdateIsPublicShared,
   taskId,
+  isSeedInitializing = false,
   isRepairingMermaid = false,
   mcpConfigOverride,
   getSystemPrompt,
@@ -297,6 +299,7 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
     isAboutToExecuteWithAutoApprove,
     allowSendMessage,
     isBlockingBusy: blockingState.isBusy,
+    isSeedInitializing,
     isModelsLoading,
     isModelValid: !!selectedModel,
     taskStatus: task?.status,

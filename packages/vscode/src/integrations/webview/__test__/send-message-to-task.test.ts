@@ -8,6 +8,9 @@ import { describe, it } from "mocha";
 import sinon from "sinon";
 import {
   type SendMessageToTaskDeps,
+  bindPanelOwnershipHostApi,
+  deliverExternalMessageToPanel,
+  openTaskWithOwnership,
   routeSendMessageToTask,
 } from "../send-message-to-task";
 
@@ -299,5 +302,255 @@ describe("routeSendMessageToTask", () => {
     assert.deepStrictEqual(result, {
       error: 'Target task "child-1" has no available model selected.',
     });
+  });
+
+  it("times out a stalled reopenPanel, clears reopeningPanels entry, and lets a retry succeed", async () => {
+    const reopeningPanels = new Map<string, Promise<void>>();
+    const reopenStub = sinon.stub<[string, string], Promise<void>>();
+    reopenStub.onFirstCall().returns(new Promise<void>(() => undefined));
+    reopenStub.onSecondCall().resolves();
+
+    const deps = createDeps({
+      hasPanel: sinon.stub().returns(false),
+      reopenPanel: reopenStub,
+      reopeningPanels,
+      timeoutMs: 25,
+    });
+
+    await assert.rejects(
+      routeSendMessageToTask(
+        {
+          targetTaskId: "child-1",
+          senderTaskId: "parent-1",
+          message: "Wake up",
+        },
+        deps,
+      ),
+      /Timed out reopening target task "child-1"/,
+    );
+    assert.strictEqual(reopeningPanels.has("child-1"), false);
+    assert.strictEqual(deps.deliverToPanel.called, false);
+
+    const retryResult = await routeSendMessageToTask(
+      {
+        targetTaskId: "child-1",
+        senderTaskId: "parent-1",
+        message: "Wake up again",
+      },
+      deps,
+    );
+    assert.deepStrictEqual(retryResult, {
+      success: true,
+      status: "queued",
+      taskId: "child-1",
+    });
+    assert.strictEqual(reopenStub.callCount, 2);
+  });
+
+  it("does not forward delivery when reopen exhausts the deadline budget", async () => {
+    const deps = createDeps({
+      hasPanel: sinon.stub().returns(false),
+      reopenPanel: sinon
+        .stub()
+        .callsFake(
+          () => new Promise<void>((resolve) => setTimeout(resolve, 35)),
+        ),
+      timeoutMs: 10,
+    });
+
+    await assert.rejects(
+      routeSendMessageToTask(
+        {
+          targetTaskId: "child-1",
+          senderTaskId: "parent-1",
+          message: "Late message",
+        },
+        deps,
+      ),
+      /Timed out reopening target task "child-1"/,
+    );
+    assert.strictEqual(deps.deliverToPanel.called, false);
+  });
+});
+
+describe("openTaskWithOwnership", () => {
+  it("persists spawnedBy before opening and aborts before openEditor if storage fails", async () => {
+    const order: string[] = [];
+    const openEditor = sinon.stub().callsFake(async () => {
+      order.push("open");
+    });
+    const clearSpawnedBy = sinon.stub().resolves();
+
+    await assert.rejects(
+      openTaskWithOwnership(
+        {
+          type: "new-task",
+          uid: "child-1",
+          cwd: "/repo.worktree/child-1",
+          spawnedByTaskId: "parent-1",
+        },
+        {
+          setSpawnedBy: async () => {
+            order.push("set");
+            throw new Error("storage write failed");
+          },
+          clearSpawnedBy,
+          openEditor,
+        },
+      ),
+      /storage write failed/,
+    );
+
+    assert.deepStrictEqual(order, ["set"]);
+    assert.strictEqual(openEditor.called, false);
+    assert.strictEqual(clearSpawnedBy.called, false);
+  });
+
+  it("rolls back spawnedBy when openEditor fails after persisting ownership", async () => {
+    const clearSpawnedBy = sinon.stub().resolves();
+    await assert.rejects(
+      openTaskWithOwnership(
+        {
+          type: "new-task",
+          uid: "child-2",
+          cwd: "/repo.worktree/child-2",
+          spawnedByTaskId: "parent-1",
+        },
+        {
+          setSpawnedBy: sinon.stub().resolves(),
+          clearSpawnedBy,
+          openEditor: sinon.stub().rejects(new Error("editor failed")),
+        },
+      ),
+      /editor failed/,
+    );
+
+    assert.strictEqual(clearSpawnedBy.calledOnce, true);
+    assert.deepStrictEqual(clearSpawnedBy.firstCall.args, [
+      "child-2",
+      { parentTaskId: "parent-1", cwd: "/repo.worktree/child-2" },
+    ]);
+  });
+});
+
+describe("bindPanelOwnershipHostApi", () => {
+  it("binds sendMessageToTask and openTaskInPanel ownership to the host panel task UID", async () => {
+    const openStub = sinon.stub().resolves();
+    const sendStub = sinon.stub().resolves({
+      success: true as const,
+      status: "resumed" as const,
+      taskId: "child-1",
+    });
+
+    const panelHost = bindPanelOwnershipHostApi(() => "panel-a", {
+      openTaskInPanel: openStub,
+      sendMessageToTask: sendStub,
+    });
+
+    // Spoofed senderTaskId rejected at the host boundary.
+    const spoofed = await panelHost.sendMessageToTask({
+      targetTaskId: "child-1",
+      senderTaskId: "panel-b",
+      message: "spoof",
+    });
+    assert.ok("error" in spoofed);
+    assert.match(spoofed.error, /does not match the calling task panel/);
+    assert.strictEqual(sendStub.called, false);
+
+    // Matching sender succeeds with host-authoritative ID.
+    const allowed = await panelHost.sendMessageToTask({
+      targetTaskId: "child-1",
+      senderTaskId: "panel-a",
+      message: "legit",
+    });
+    assert.deepStrictEqual(allowed, {
+      success: true,
+      status: "resumed",
+      taskId: "child-1",
+    });
+    assert.strictEqual(sendStub.firstCall.args[0].senderTaskId, "panel-a");
+
+    // Spoofed spawnedByTaskId rejected on openTaskInPanel.
+    await assert.rejects(
+      panelHost.openTaskInPanel({
+        type: "new-task",
+        uid: "child-2",
+        cwd: "/repo",
+        spawnedByTaskId: "panel-b",
+      }),
+      /does not match the calling task panel/,
+    );
+    assert.strictEqual(openStub.called, false);
+
+    // Non-task webviews (e.g. sidebar) cannot sendMessageToTask or claim spawnedByTaskId.
+    const sidebarHost = bindPanelOwnershipHostApi(() => undefined, {
+      openTaskInPanel: openStub,
+      sendMessageToTask: sendStub,
+    });
+    const sidebarSend = await sidebarHost.sendMessageToTask({
+      targetTaskId: "child-1",
+      senderTaskId: "panel-a",
+      message: "from sidebar",
+    });
+    assert.ok("error" in sidebarSend);
+    assert.match(sidebarSend.error, /Only a task panel/);
+    await assert.rejects(
+      sidebarHost.openTaskInPanel({
+        type: "new-task",
+        uid: "child-3",
+        cwd: "/repo",
+        spawnedByTaskId: "panel-a",
+      }),
+      /Only a task panel/,
+    );
+  });
+});
+
+describe("deliverExternalMessageToPanel", () => {
+  it("rejects with a closed-panel error (not TDZ ReferenceError) when onDisposed fires synchronously", async () => {
+    const deliverStub = sinon.stub();
+    await assert.rejects(
+      deliverExternalMessageToPanel(
+        "child-1",
+        { taskId: "child-1", message: "Hello" },
+        500,
+        async () => ({
+          waitForWebviewHost: async () => ({
+            deliverExternalMessage: deliverStub,
+          }),
+          onDisposed: (cb: () => void) => {
+            cb();
+            return () => undefined;
+          },
+        }),
+      ),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.notStrictEqual(err.name, "ReferenceError");
+        assert.match(err.message, /was closed while delivering the message/);
+        return true;
+      },
+    );
+    assert.strictEqual(deliverStub.called, false);
+  });
+
+  it("rejects without dispatching when host readiness consumes the entire deadline", async () => {
+    const deliverStub = sinon.stub();
+    await assert.rejects(
+      deliverExternalMessageToPanel(
+        "child-1",
+        { taskId: "child-1", message: "Late" },
+        15,
+        async () => ({
+          waitForWebviewHost: async () => {
+            await new Promise<void>((resolve) => setTimeout(resolve, 30));
+            return { deliverExternalMessage: deliverStub };
+          },
+          onDisposed: () => () => undefined,
+        }),
+      ),
+      /Timed out delivering message/,
+    );
+    assert.strictEqual(deliverStub.called, false);
   });
 });

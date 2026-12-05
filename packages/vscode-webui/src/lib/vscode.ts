@@ -240,12 +240,19 @@ function createVSCodeHost(): VSCodeHostApi {
           try {
             const timeoutMs =
               params.timeoutMs ?? DefaultDeliverExternalMessageTimeoutMs;
+            if (timeoutMs <= 0) {
+              return {
+                error: `Timed out waiting for target task chat to become ready (${timeoutMs}ms).`,
+              };
+            }
             const startedAt = Date.now();
             const impl = await waitForDeliverExternalMessage(timeoutMs);
-            const remainingMs = Math.max(
-              1,
-              timeoutMs - (Date.now() - startedAt),
-            );
+            const remainingMs = timeoutMs - (Date.now() - startedAt);
+            if (remainingMs <= 0) {
+              return {
+                error: `Timed out delivering message to target task "${params.taskId}" (${timeoutMs}ms).`,
+              };
+            }
             return await impl({ ...params, timeoutMs: remainingMs });
           } catch (error) {
             return { error: toErrorMessage(error) };

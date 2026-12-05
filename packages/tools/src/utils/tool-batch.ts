@@ -153,14 +153,18 @@ export async function runConcurrentBatch(
   items: BatchedToolCall[],
   options: {
     concurrencyLimit: number;
+    abortSignal?: AbortSignal;
   },
 ): Promise<void> {
-  const { concurrencyLimit } = options;
+  const { concurrencyLimit, abortSignal } = options;
   let nextIndex = 0;
   const workerCount = Math.min(Math.max(concurrencyLimit, 1), items.length);
 
   const runWorker = async (): Promise<void> => {
     while (nextIndex < items.length) {
+      if (abortSignal?.aborted) {
+        break;
+      }
       const item = items[nextIndex++];
       if (item !== undefined) {
         try {
@@ -210,7 +214,14 @@ export async function executeToolCalls({
     if (batch.isConcurrencySafe) {
       await runConcurrentBatch(batch.items, {
         concurrencyLimit: MaxToolCallConcurrency,
+        abortSignal,
       });
+      if (abortSignal?.aborted) {
+        throw new BatchExecutionError(
+          BatchExecutionErrorMessages.ABORTED,
+          abortSignal.reason,
+        );
+      }
       continue;
     }
 

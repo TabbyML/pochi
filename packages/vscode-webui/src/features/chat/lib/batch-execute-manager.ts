@@ -46,6 +46,11 @@ export class BatchExecuteManager {
     return this.queues.get(taskId)?.abort(reason);
   }
 
+  /** Whether a tool execution queue is synchronously active for `taskId`. */
+  isActive(taskId: string): boolean {
+    return this.active.has(taskId);
+  }
+
   /** Skip queued tool calls that have not started yet while running calls finish. */
   interrupt(taskId: string, reason: ToolCallCancelReason = "steered"): boolean {
     return this.queues.get(taskId)?.interrupt(reason) ?? false;

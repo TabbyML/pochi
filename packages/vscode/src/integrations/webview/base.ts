@@ -21,6 +21,7 @@ import {
 import { Thread } from "@quilted/threads";
 import * as vscode from "vscode";
 import type { PochiConfiguration } from "../configuration";
+import { bindPanelOwnershipHostApi } from "./send-message-to-task";
 import type { VSCodeHostImpl } from "./vscode-host-impl";
 
 const logger = getLogger("WebviewBase");
@@ -401,13 +402,18 @@ export abstract class WebviewBase implements vscode.Disposable {
 
     // Wait for connection to be established before returning
     await connectedPromise;
+    if (this.isDisposed) {
+      return thread;
+    }
 
-    // Set webviewHost and execute ready callbacks
+    // Detach callbacks before invoking so listeners that remove themselves
+    // cannot skip subsequent callbacks during iteration.
     this.webviewHost = thread.imports;
-    for (const callback of this.webviewReadyCallbacks) {
+    const readyCallbacks = this.webviewReadyCallbacks;
+    this.webviewReadyCallbacks = [];
+    for (const callback of readyCallbacks) {
       callback();
     }
-    this.webviewReadyCallbacks = [];
 
     return thread;
   }
@@ -423,12 +429,19 @@ export abstract class WebviewBase implements vscode.Disposable {
   }
 
   public waitForWebviewHost(timeoutMs = 15_000): Promise<WebviewHostApi> {
-    if (this.webviewHost) {
-      return Promise.resolve(this.webviewHost);
-    }
     if (this.isDisposed) {
       return Promise.reject(
         new Error("Target task panel was closed before becoming ready."),
+      );
+    }
+    if (this.webviewHost) {
+      return Promise.resolve(this.webviewHost);
+    }
+    if (timeoutMs <= 0) {
+      return Promise.reject(
+        new Error(
+          `Timed out waiting for target task panel to initialize (${timeoutMs}ms).`,
+        ),
       );
     }
     return new Promise<WebviewHostApi>((resolve, reject) => {
@@ -503,12 +516,21 @@ export abstract class WebviewBase implements vscode.Disposable {
         this.sessionState = { ...this.sessionState, ...state };
       },
       readResourceURI: this.getReadResourceURI(),
+      ...bindPanelOwnershipHostApi(() => this.getPanelTaskId(), vscodeHost),
       notifyFocusChanged: async (focused) => {
         this.onFocusChanged(focused);
       },
     };
 
     return wrapper;
+  }
+
+  /**
+   * Host-authoritative root task UID for task editor panels; undefined for
+   * sidebar and standalone webviews.
+   */
+  protected getPanelTaskId(): string | undefined {
+    return undefined;
   }
 
   /**

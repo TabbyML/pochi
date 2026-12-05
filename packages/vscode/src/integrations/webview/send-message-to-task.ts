@@ -1,9 +1,12 @@
 import { toErrorMessage } from "@getpochi/common";
 import type {
   DeliverExternalMessageParams,
+  PochiTaskParams,
   SendMessageToTaskParams,
   SendMessageToTaskResult,
   SpawnedTaskMetadata,
+  VSCodeHostApi,
+  WebviewHostApi,
 } from "@getpochi/common/vscode-webui-bridge";
 
 export const DefaultExternalMessageTimeoutMs = 15_000;
@@ -52,31 +55,65 @@ export async function routeSendMessageToTask(
   }
 
   const timeoutMs = deps.timeoutMs ?? DefaultExternalMessageTimeoutMs;
+  if (timeoutMs <= 0) {
+    throw new Error(
+      `Timed out delivering message to target task "${targetTaskId}" (${timeoutMs}ms).`,
+    );
+  }
   const deadline = Date.now() + timeoutMs;
 
   if (!deps.hasPanel(targetTaskId)) {
     const reopening = deps.reopeningPanels;
     let openPromise = reopening?.get(targetTaskId);
+    let clearOwnedEntry: (() => void) | undefined;
     if (!openPromise) {
-      openPromise = deps
-        .reopenPanel(targetTaskId, spawnedBy.cwd)
-        .finally(() => {
-          if (reopening && reopening.get(targetTaskId) === openPromise) {
-            reopening.delete(targetTaskId);
-          }
-        });
-      reopening?.set(targetTaskId, openPromise);
+      let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearEntry = () => {
+        if (expiryTimer !== undefined) {
+          clearTimeout(expiryTimer);
+          expiryTimer = undefined;
+        }
+        if (reopening && reopening.get(targetTaskId) === openPromise) {
+          reopening.delete(targetTaskId);
+        }
+      };
+      clearOwnedEntry = clearEntry;
+      const rawOpen = deps.reopenPanel(targetTaskId, spawnedBy.cwd);
+      openPromise = rawOpen.finally(clearEntry);
+      // Avoid unhandled rejection if a caller times out before rawOpen fails.
+      openPromise.catch(() => undefined);
+      if (reopening) {
+        reopening.set(targetTaskId, openPromise);
+        expiryTimer = setTimeout(clearEntry, timeoutMs);
+      }
+    }
+    const openBudgetMs = deadline - Date.now();
+    if (openBudgetMs <= 0) {
+      clearOwnedEntry?.();
+      throw new Error(
+        `Timed out reopening target task "${targetTaskId}" (${timeoutMs}ms).`,
+      );
     }
     try {
-      await openPromise;
+      await raceWithTimeout(
+        openPromise,
+        openBudgetMs,
+        `Timed out reopening target task "${targetTaskId}" (${timeoutMs}ms).`,
+      );
     } catch (error) {
+      clearOwnedEntry?.();
       throw new Error(
         `Failed to reopen target task "${targetTaskId}": ${toErrorMessage(error)}`,
       );
     }
   }
 
-  const remainingMs = Math.max(1, deadline - Date.now());
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    throw new Error(
+      `Timed out delivering message to target task "${targetTaskId}" (${timeoutMs}ms).`,
+    );
+  }
   return deps.deliverToPanel(
     targetTaskId,
     {
@@ -86,4 +123,216 @@ export async function routeSendMessageToTask(
     },
     remainingMs,
   );
+}
+
+/**
+ * Binds `openTaskInPanel` (`spawnedByTaskId`) and `sendMessageToTask`
+ * (`senderTaskId`) to the host-authoritative task UID of the calling panel,
+ * rejecting spoofed IDs and calls from non-task webviews (e.g. sidebar).
+ */
+export function bindPanelOwnershipHostApi(
+  getPanelTaskId: () => string | undefined,
+  host: Pick<VSCodeHostApi, "openTaskInPanel" | "sendMessageToTask">,
+): Pick<VSCodeHostApi, "openTaskInPanel" | "sendMessageToTask"> {
+  return {
+    openTaskInPanel: async (params, options) => {
+      if (params.type === "new-task" && params.spawnedByTaskId !== undefined) {
+        const panelTaskId = getPanelTaskId();
+        if (!panelTaskId) {
+          throw new Error(
+            "Only a task panel can spawn a task with parent ownership.",
+          );
+        }
+        if (params.spawnedByTaskId !== panelTaskId) {
+          throw new Error(
+            `spawnedByTaskId "${params.spawnedByTaskId}" does not match the calling task panel.`,
+          );
+        }
+        return host.openTaskInPanel(
+          { ...params, spawnedByTaskId: panelTaskId },
+          options,
+        );
+      }
+      return host.openTaskInPanel(params, options);
+    },
+    sendMessageToTask: async (params) => {
+      const panelTaskId = getPanelTaskId();
+      if (!panelTaskId) {
+        return {
+          error: "Only a task panel can send messages to a spawned task.",
+        };
+      }
+      if (params.senderTaskId && params.senderTaskId !== panelTaskId) {
+        return {
+          error: `Sender taskId "${params.senderTaskId}" does not match the calling task panel.`,
+        };
+      }
+      return host.sendMessageToTask({
+        ...params,
+        senderTaskId: panelTaskId,
+      });
+    },
+  };
+}
+
+/**
+ * Persists `spawnedBy` ownership before opening the child editor so a storage
+ * failure aborts before the child starts (making caller worktree cleanup safe),
+ * and rolls back the recorded owner only if opening the editor fails.
+ */
+export async function openTaskWithOwnership(
+  params: PochiTaskParams,
+  deps: {
+    setSpawnedBy(taskId: string, metadata: SpawnedTaskMetadata): Promise<void>;
+    clearSpawnedBy(
+      taskId: string,
+      expected: SpawnedTaskMetadata,
+    ): Promise<void>;
+    openEditor(): Promise<void>;
+    onRollbackError?(taskId: string, error: unknown): void;
+  },
+): Promise<void> {
+  const spawnedBy =
+    params.type === "new-task" && params.uid && params.spawnedByTaskId
+      ? {
+          taskId: params.uid,
+          metadata: {
+            parentTaskId: params.spawnedByTaskId,
+            cwd: params.cwd,
+          },
+        }
+      : undefined;
+  if (spawnedBy) {
+    await deps.setSpawnedBy(spawnedBy.taskId, spawnedBy.metadata);
+  }
+  try {
+    await deps.openEditor();
+  } catch (error) {
+    if (spawnedBy) {
+      await deps
+        .clearSpawnedBy(spawnedBy.taskId, spawnedBy.metadata)
+        .catch((rollbackError) => {
+          deps.onRollbackError?.(spawnedBy.taskId, rollbackError);
+        });
+    }
+    throw error;
+  }
+}
+
+/**
+ * Waits for a panel's webview host and forwards `deliverExternalMessage`,
+ * enforcing the total deadline budget and safely handling synchronous
+ * `onDisposed` notifications without touching uninitialized cleanup handles.
+ */
+export async function deliverExternalMessageToPanel(
+  uid: string,
+  params: DeliverExternalMessageParams,
+  timeoutMs: number,
+  waitForPanel: (
+    uid: string,
+    ms: number,
+  ) => Promise<{
+    waitForWebviewHost(
+      ms: number,
+    ): Promise<Pick<WebviewHostApi, "deliverExternalMessage">>;
+    onDisposed(callback: () => void): () => void;
+  }>,
+): Promise<SendMessageToTaskResult> {
+  const deadline = Date.now() + timeoutMs;
+  const requireRemaining = (phase: string): number => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      throw new Error(
+        `Timed out ${phase} for target task "${uid}" (${timeoutMs}ms).`,
+      );
+    }
+    return ms;
+  };
+
+  const panel = await waitForPanel(uid, requireRemaining("waiting for panel"));
+  const webviewHost = await panel.waitForWebviewHost(
+    requireRemaining("waiting for webview host"),
+  );
+  const deliveryBudgetMs = requireRemaining("delivering message");
+
+  return new Promise<SendMessageToTaskResult>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribeDispose: (() => void) | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      unsubscribeDispose?.();
+      unsubscribeDispose = undefined;
+    };
+    unsubscribeDispose = panel.onDisposed(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        new Error(
+          `Target task panel "${uid}" was closed while delivering the message.`,
+        ),
+      );
+    });
+    if (settled) {
+      unsubscribeDispose?.();
+      unsubscribeDispose = undefined;
+      return;
+    }
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        new Error(
+          `Timed out delivering message to target task "${uid}" (${timeoutMs}ms).`,
+        ),
+      );
+    }, deliveryBudgetMs);
+
+    webviewHost
+      .deliverExternalMessage({
+        ...params,
+        timeoutMs: deliveryBudgetMs,
+      })
+      .then(
+        (result) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(result);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        },
+      );
+  });
+}
+
+function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }

@@ -1,6 +1,6 @@
 import { useTaskReference } from "@/components/message/task-reference-badge";
 import { cn } from "@/lib/utils";
-import { isTopLevelTaskSpawn } from "@getpochi/common";
+import { getSubAgentTaskId, isTopLevelTaskSpawn } from "@getpochi/common";
 import {
   formatPochiFileDisplayPath,
   parseTaskTranscriptFilePath,
@@ -65,11 +65,7 @@ export function ToolCallLite({
       detail = <KillBackgroundJobTool />;
       break;
     case "tool-sendMessage":
-      detail = (
-        <span className="ml-2">
-          {t("toolInvocation.sendingMessageToSubagent")}
-        </span>
-      );
+      detail = <SendMessageLiteTool tool={tool} />;
       break;
     case "tool-startMonitor":
       detail = <StartMonitorLiteTool tool={tool} />;
@@ -373,6 +369,25 @@ const McpTool = ({ tool }: ToolCallLiteViewProps<any>) => {
     </>
   );
 };
+
+function SendMessageLiteTool({
+  tool,
+}: {
+  tool: Extract<UIToolPart, { type: "tool-sendMessage" }>;
+}) {
+  const { t } = useTranslation();
+  const targetId = tool.input?.taskId ?? "";
+  const isPrefixedSubagent =
+    targetId !== "" && getSubAgentTaskId(targetId) !== undefined;
+  const { task: referencedTask } = useTaskReference(
+    isPrefixedSubagent ? "" : targetId,
+  );
+  const label =
+    !isPrefixedSubagent && referencedTask !== undefined
+      ? t("toolInvocation.sendingMessageToTask")
+      : t("toolInvocation.sendingMessageToSubagent");
+  return <span className="ml-2">{label}</span>;
+}
 
 function FilePathText({
   path,

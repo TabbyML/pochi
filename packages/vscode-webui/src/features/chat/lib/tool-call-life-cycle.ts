@@ -294,6 +294,7 @@ export class ManagedToolCallLifeCycle
         senderTaskId: options?.taskId ?? "",
         message,
         interrupt,
+        abortSignal,
       });
     } else if (
       this.toolName === "executeCommand" &&
@@ -465,12 +466,17 @@ export class ManagedToolCallLifeCycle
     senderTaskId,
     message,
     interrupt,
+    abortSignal,
   }: {
     taskId: string;
     senderTaskId: string;
     message: string;
     interrupt?: boolean;
+    abortSignal?: AbortSignal;
   }) {
+    if (abortSignal?.aborted) {
+      return Promise.reject(new Error("Tool call aborted."));
+    }
     const parsedKind = parseBackgroundJobId(taskId);
     if (taskId && senderTaskId && taskId === senderTaskId) {
       return Promise.reject(

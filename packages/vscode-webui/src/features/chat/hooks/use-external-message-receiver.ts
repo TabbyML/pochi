@@ -25,6 +25,8 @@ export interface UseExternalMessageReceiverProps {
   isAboutToExecuteWithAutoApprove: boolean;
   allowSendMessage: boolean;
   isBlockingBusy: boolean;
+  /** True while a newly opened task is still waiting to commit its initial seed prompt. */
+  isSeedInitializing?: boolean;
   isModelsLoading: boolean;
   isModelValid: boolean;
   taskStatus: Task["status"] | undefined;
@@ -63,6 +65,7 @@ export function useExternalMessageReceiver({
   isAboutToExecuteWithAutoApprove,
   allowSendMessage,
   isBlockingBusy,
+  isSeedInitializing = false,
   isModelsLoading,
   isModelValid,
   taskStatus,
@@ -84,6 +87,7 @@ export function useExternalMessageReceiver({
     isAboutToExecuteWithAutoApprove,
     allowSendMessage,
     isBlockingBusy,
+    isSeedInitializing,
     isModelsLoading,
     isModelValid,
     taskStatus,
@@ -100,6 +104,7 @@ export function useExternalMessageReceiver({
   const waitersRef = useRef(new Set<Waiter>());
   const deliveryQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const unmountedRef = useRef(false);
+  const generationRef = useRef(0);
 
   // Re-evaluate all active state waiters whenever relevant reactive state updates.
   // biome-ignore lint/correctness/useExhaustiveDependencies: dependencies are the exact reactive signals polled by waiter predicates.
@@ -117,10 +122,12 @@ export function useExternalMessageReceiver({
     isAboutToExecuteWithAutoApprove,
     allowSendMessage,
     isBlockingBusy,
+    isSeedInitializing,
     isModelsLoading,
     isModelValid,
     taskStatus,
     pendingApproval,
+    messages.length,
     pendingInput,
   ]);
 
@@ -129,18 +136,45 @@ export function useExternalMessageReceiver({
       return;
     }
     unmountedRef.current = false;
+    const generation = ++generationRef.current;
+    const isStale = () =>
+      unmountedRef.current || generationRef.current !== generation;
+    const assertActiveAndWithinBudget = (
+      deadline: number,
+      targetId: string,
+      timeoutMs: number,
+    ) => {
+      if (isStale()) {
+        throw new Error(
+          "Target task view unmounted before delivery completed.",
+        );
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out delivering message to target task "${targetId}" (${timeoutMs}ms).`,
+        );
+      }
+    };
+
+    const isBatchRunning = () => {
+      const current = latest.current;
+      return (
+        current.isExecuting ||
+        current.batchExecuteManager.isActive(current.taskId)
+      );
+    };
 
     const waitUntil = (
       predicate: () => boolean,
       deadline: number,
       timeoutMessage: string,
     ): Promise<void> => {
-      if (predicate()) return Promise.resolve();
-      if (unmountedRef.current) {
+      if (isStale()) {
         return Promise.reject(
           new Error("Target task view unmounted before delivery completed."),
         );
       }
+      if (predicate()) return Promise.resolve();
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
         return Promise.reject(new Error(timeoutMessage));
@@ -174,6 +208,20 @@ export function useExternalMessageReceiver({
       interrupted: boolean,
       deadline: number,
     ): Promise<"flushed" | "queued"> => {
+      const initialMessageCount = latest.current.messages.length;
+      const assertDeliveredOrThrowRemoved = (): "flushed" => {
+        const current = latest.current;
+        if (
+          current.isLoading ||
+          isBatchRunning() ||
+          current.messages.length > initialMessageCount
+        ) {
+          return "flushed";
+        }
+        throw new Error(
+          `Queued message for target task "${current.taskId}" was removed before delivery.`,
+        );
+      };
       const tryFlush = () =>
         latest.current.sendPendingInput(
           interrupted
@@ -181,13 +229,19 @@ export function useExternalMessageReceiver({
             : { automatic: false },
         );
 
-      if (tryFlush() || !isStillQueued(queuedId)) {
+      if (isBatchRunning()) {
+        return "queued";
+      }
+      if (tryFlush()) {
         return "flushed";
       }
+      if (!isStillQueued(queuedId)) {
+        return assertDeliveredOrThrowRemoved();
+      }
 
-      while (!unmountedRef.current && Date.now() < deadline) {
+      while (!isStale() && Date.now() < deadline) {
         const current = latest.current;
-        if (current.isLoading || current.isExecuting) {
+        if (current.isLoading || isBatchRunning()) {
           return "queued";
         }
         const prevPending = current.pendingInput;
@@ -196,33 +250,42 @@ export function useExternalMessageReceiver({
             () =>
               !isStillQueued(queuedId) ||
               latest.current.isLoading ||
-              latest.current.isExecuting ||
+              isBatchRunning() ||
+              latest.current.messages.length !== initialMessageCount ||
               latest.current.pendingInput !== prevPending,
             deadline,
             "Timed out waiting for queued input storage to load.",
           );
         } catch {
-          return isStillQueued(queuedId) ? "queued" : "flushed";
+          return isStillQueued(queuedId)
+            ? "queued"
+            : assertDeliveredOrThrowRemoved();
         }
         if (!isStillQueued(queuedId)) {
-          return "flushed";
+          return assertDeliveredOrThrowRemoved();
         }
-        if (latest.current.isLoading || latest.current.isExecuting) {
+        if (latest.current.isLoading || isBatchRunning()) {
           return "queued";
         }
-        if (tryFlush() || !isStillQueued(queuedId)) {
+        if (tryFlush()) {
           return "flushed";
+        }
+        if (!isStillQueued(queuedId)) {
+          return assertDeliveredOrThrowRemoved();
         }
       }
 
-      return isStillQueued(queuedId) ? "queued" : "flushed";
+      return isStillQueued(queuedId)
+        ? "queued"
+        : assertDeliveredOrThrowRemoved();
     };
 
     const deliverOne = async (
       params: DeliverExternalMessageParams,
+      deadline: number,
+      timeoutMs: number,
     ): Promise<SendMessageToTaskResult> => {
-      const deadline =
-        Date.now() + (params.timeoutMs ?? DefaultDeliveryTimeoutMs);
+      assertActiveAndWithinBudget(deadline, params.taskId, timeoutMs);
       const targetId = latest.current.taskId;
       if (params.taskId !== targetId) {
         throw new Error(
@@ -239,11 +302,24 @@ export function useExternalMessageReceiver({
           deadline,
           `Timed out waiting for model configuration on target task "${targetId}".`,
         );
+        assertActiveAndWithinBudget(deadline, targetId, timeoutMs);
       }
       if (!latest.current.isModelValid) {
         throw new Error(
           `Target task "${targetId}" has no available model selected.`,
         );
+      }
+
+      // Defer queueing until a freshly spawned task has committed its initial
+      // seed prompt so an early follow-up cannot initialize an empty task and
+      // cause `useChatInitialization` to skip the original prompt.
+      if (latest.current.isSeedInitializing) {
+        await waitUntil(
+          () => !latest.current.isSeedInitializing,
+          deadline,
+          `Timed out waiting for target task "${targetId}" to finish initializing.`,
+        );
+        assertActiveAndWithinBudget(deadline, targetId, timeoutMs);
       }
 
       const interrupt = params.interrupt === true;
@@ -259,9 +335,11 @@ export function useExternalMessageReceiver({
         return { success: true, status: "queued", taskId: targetId };
       }
 
-      // Actively executing tool batch: running calls finish; `interrupt: true`
-      // skips unstarted calls so the queued message rides the next turn right away.
-      if (state.isExecuting) {
+      // Actively executing tool batch (including the window immediately after
+      // clicking Approve before React commits `isExecuting = true`): running
+      // calls finish; `interrupt: true` skips unstarted calls so the queued
+      // message rides the next turn right away.
+      if (isBatchRunning()) {
         if (!interrupt) {
           return { success: true, status: "queued", taskId: targetId };
         }
@@ -292,12 +370,24 @@ export function useExternalMessageReceiver({
             });
           }
         }
-        await waitUntil(
-          () => latest.current.allowSendMessage || latest.current.isExecuting,
-          deadline,
-          `Timed out waiting for target task "${targetId}" to stop before delivering steering message.`,
-        );
-        if (latest.current.isExecuting) {
+        try {
+          await waitUntil(
+            () => latest.current.allowSendMessage || isBatchRunning(),
+            deadline,
+            `Timed out waiting for target task "${targetId}" to stop before delivering steering message.`,
+          );
+        } catch (error) {
+          // Retract the queued entry if still unconsumed so a caller retry
+          // cannot duplicate the instruction; if it was already consumed while
+          // stopping, acknowledge acceptance instead of reporting failure.
+          const removed =
+            latest.current.pendingInputController.removeUserInput(queuedId);
+          if (!removed && !isStillQueued(queuedId)) {
+            return { success: true, status: "queued", taskId: targetId };
+          }
+          throw error;
+        }
+        if (isBatchRunning()) {
           const skipped = latest.current.batchExecuteManager.interrupt(
             targetId,
             "steered",
@@ -353,10 +443,36 @@ export function useExternalMessageReceiver({
     const enqueueDelivery = (
       params: DeliverExternalMessageParams,
     ): Promise<SendMessageToTaskResult> => {
-      const next = deliveryQueueRef.current.then(
-        () => deliverOne(params),
-        () => deliverOne(params),
-      );
+      const timeoutMs = params.timeoutMs ?? DefaultDeliveryTimeoutMs;
+      const deadline = Date.now() + timeoutMs;
+      if (isStale()) {
+        return Promise.reject(
+          new Error("Target task view unmounted before delivery completed."),
+        );
+      }
+      if (timeoutMs <= 0) {
+        return Promise.reject(
+          new Error(
+            `Timed out delivering message to target task "${params.taskId}" (${timeoutMs}ms).`,
+          ),
+        );
+      }
+      const run = () => {
+        if (isStale()) {
+          return Promise.reject(
+            new Error("Target task view unmounted before delivery completed."),
+          );
+        }
+        if (Date.now() >= deadline) {
+          return Promise.reject(
+            new Error(
+              `Timed out delivering message to target task "${params.taskId}" (${timeoutMs}ms).`,
+            ),
+          );
+        }
+        return deliverOne(params, deadline, timeoutMs);
+      };
+      const next = deliveryQueueRef.current.then(run, run);
       deliveryQueueRef.current = next.catch(() => undefined);
       return next;
     };
@@ -365,6 +481,7 @@ export function useExternalMessageReceiver({
 
     return () => {
       unmountedRef.current = true;
+      generationRef.current += 1;
       setDeliverExternalMessage(null);
       const unmountError = new Error(
         "Target task view unmounted before delivery completed.",

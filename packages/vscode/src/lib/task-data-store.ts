@@ -357,6 +357,38 @@ export class TaskDataStore {
     taskId: string,
     spawnedBy: SpawnedTaskMetadata,
   ): Promise<void> {
-    await this.saveTaskState(taskId, { spawnedBy });
+    await this.updateTasks((state) => {
+      const existing = state[taskId]?.spawnedBy;
+      if (existing) {
+        if (
+          existing.parentTaskId === spawnedBy.parentTaskId &&
+          existing.cwd === spawnedBy.cwd
+        ) {
+          return undefined;
+        }
+        throw new Error(`Task "${taskId}" already has a recorded parent task.`);
+      }
+      return { [taskId]: { spawnedBy } };
+    });
+  }
+
+  async clearSpawnedBy(
+    taskId: string,
+    expected?: SpawnedTaskMetadata,
+  ): Promise<void> {
+    await this.updateTasks((state) => {
+      const existing = state[taskId]?.spawnedBy;
+      if (!existing) {
+        return undefined;
+      }
+      if (
+        expected &&
+        (existing.parentTaskId !== expected.parentTaskId ||
+          existing.cwd !== expected.cwd)
+      ) {
+        return undefined;
+      }
+      return { [taskId]: { spawnedBy: undefined } };
+    });
   }
 }
