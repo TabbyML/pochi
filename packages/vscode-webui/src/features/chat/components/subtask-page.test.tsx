@@ -6,6 +6,22 @@ const state = vi.hoisted(() => ({
   background: false,
   status: "pending-tool",
   navigate: vi.fn(),
+  deliverHandler: null as
+    | ((params: {
+        taskId: string;
+        message: string;
+      }) => Promise<{ error: string } | { success: true }>)
+    | null,
+}));
+vi.mock("@/lib/vscode", () => ({
+  setDeliverExternalMessage: vi.fn((impl) => {
+    state.deliverHandler = impl;
+    return () => {
+      if (state.deliverHandler === impl) {
+        state.deliverHandler = null;
+      }
+    };
+  }),
 }));
 vi.mock("@/lib/hooks/use-navigate", () => ({
   useNavigate: () => state.navigate,
@@ -66,4 +82,22 @@ describe("subtask page execution ownership", () => {
       });
     },
   );
+
+  it("fails fast for external messages while displaying a subtask view and clears on unmount", async () => {
+    state.background = true;
+    const { unmount } = render(<SubtaskPage uid="child" cwd="/repo" />);
+    expect(state.deliverHandler).toBeTypeOf("function");
+
+    const result = await state.deliverHandler?.({
+      taskId: "parent",
+      message: "Follow-up",
+    });
+    expect(result).toEqual({
+      error:
+        'Target task "parent" is currently displaying a subtask view. Return to the root task view to send it a message.',
+    });
+
+    unmount();
+    expect(state.deliverHandler).toBeNull();
+  });
 });

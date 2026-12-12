@@ -289,6 +289,76 @@ describe("TaskDataStore background job notifications", () => {
   });
 });
 
+describe("TaskDataStore spawnedBy ownership metadata", () => {
+  it("persists spawnedBy per task across reloads and isolates sibling tasks", async () => {
+    let persisted: Record<string, unknown> = {};
+    const context = {
+      globalState: {
+        get: () => persisted,
+        update: async (_key: string, value: Record<string, unknown>) => {
+          persisted = value;
+        },
+      },
+    } as unknown as vscode.ExtensionContext;
+
+    const store = new TaskDataStore(context);
+    assert.strictEqual(store.getSpawnedBy("child-1"), undefined);
+
+    await store.setSpawnedBy("child-1", {
+      parentTaskId: "parent-1",
+      cwd: "/repo.worktree/child-1",
+    });
+
+    const reloaded = new TaskDataStore(context);
+    assert.deepStrictEqual(reloaded.getSpawnedBy("child-1"), {
+      parentTaskId: "parent-1",
+      cwd: "/repo.worktree/child-1",
+    });
+    assert.strictEqual(reloaded.getSpawnedBy("other-task"), undefined);
+  });
+
+  it("refuses to reassign an existing spawnedBy owner and rolls back only matching metadata", async () => {
+    let persisted: Record<string, unknown> = {};
+    const context = {
+      globalState: {
+        get: () => persisted,
+        update: async (_key: string, value: Record<string, unknown>) => {
+          persisted = value;
+        },
+      },
+    } as unknown as vscode.ExtensionContext;
+
+    const store = new TaskDataStore(context);
+    const original = { parentTaskId: "parent-1", cwd: "/repo" };
+    assert.strictEqual(await store.setSpawnedBy("child-1", original), true);
+
+    // Same metadata is idempotent and reports created=false.
+    assert.strictEqual(
+      await store.setSpawnedBy("child-1", { ...original }),
+      false,
+    );
+
+    // Different parent or cwd is rejected.
+    await assert.rejects(
+      store.setSpawnedBy("child-1", { parentTaskId: "parent-2", cwd: "/repo" }),
+      /already has a recorded parent task/,
+    );
+    assert.deepStrictEqual(store.getSpawnedBy("child-1"), original);
+
+    // Mismatched expected metadata does not clear the owner.
+    await store.clearSpawnedBy("child-1", {
+      parentTaskId: "parent-2",
+      cwd: "/repo",
+    });
+    assert.deepStrictEqual(store.getSpawnedBy("child-1"), original);
+
+    // Matching rollback clears ownership cleanly and allows re-registering.
+    await store.clearSpawnedBy("child-1", original);
+    assert.strictEqual(store.getSpawnedBy("child-1"), undefined);
+    assert.strictEqual(await store.setSpawnedBy("child-1", original), true);
+  });
+});
+
 function notification(backgroundJobId: string): BackgroundJobNotification {
   return {
     kind: "command",

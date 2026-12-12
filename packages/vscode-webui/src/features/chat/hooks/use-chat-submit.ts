@@ -83,9 +83,13 @@ interface UseChatSubmitProps {
 
 export type PendingInputController = {
   readonly pendingInput: PendingInput;
+  whenQueuedUserInputsLoaded?: () => Promise<void>;
   queueUserInput: (input: Omit<QueuedUserInput, "id">) => string;
   removeUserInput: (id: string) => QueuedUserInput | undefined;
-  flushPendingInput: (options?: { automatic?: boolean }) => boolean;
+  flushPendingInput: (options?: {
+    automatic?: boolean;
+    interrupted?: boolean;
+  }) => boolean;
 };
 
 export function useChatSubmit({
@@ -327,10 +331,15 @@ export function useChatSubmit({
    * @returns true when a turn was started for it.
    */
   const sendPendingInput = useCallback(
-    ({ automatic = false }: { automatic?: boolean } = {}) => {
+    ({
+      automatic = false,
+      interrupted,
+    }: { automatic?: boolean; interrupted?: boolean } = {}) => {
       const hasUserInputs =
         pendingInputController.pendingInput.userInputs.length > 0;
-      if (!pendingInputController.flushPendingInput({ automatic })) {
+      const flushOptions =
+        interrupted !== undefined ? { automatic, interrupted } : { automatic };
+      if (!pendingInputController.flushPendingInput(flushOptions)) {
         return false;
       }
       // User input and explicit steering resume the agent, also after a stop.

@@ -21,6 +21,7 @@ import {
 import { Thread } from "@quilted/threads";
 import * as vscode from "vscode";
 import type { PochiConfiguration } from "../configuration";
+import { bindPanelOwnershipHostApi } from "./send-message-to-task";
 import type { VSCodeHostImpl } from "./vscode-host-impl";
 
 const logger = getLogger("WebviewBase");
@@ -91,6 +92,8 @@ export abstract class WebviewBase implements vscode.Disposable {
   webviewHost?: WebviewHostApi;
   protected disposables: vscode.Disposable[] = [];
   protected webviewReadyCallbacks: (() => void)[] = [];
+  private disposeCallbacks = new Set<() => void>();
+  private isDisposed = false;
   protected sessionState: SessionState = {};
 
   constructor(
@@ -392,19 +395,25 @@ export abstract class WebviewBase implements vscode.Disposable {
           "readStoreFile",
           "readTaskOutput",
           "addTerminalContext",
+          "deliverExternalMessage",
         ],
       },
     );
 
     // Wait for connection to be established before returning
     await connectedPromise;
+    if (this.isDisposed) {
+      return thread;
+    }
 
-    // Set webviewHost and execute ready callbacks
+    // Detach callbacks before invoking so listeners that remove themselves
+    // cannot skip subsequent callbacks during iteration.
     this.webviewHost = thread.imports;
-    for (const callback of this.webviewReadyCallbacks) {
+    const readyCallbacks = this.webviewReadyCallbacks;
+    this.webviewReadyCallbacks = [];
+    for (const callback of readyCallbacks) {
       callback();
     }
-    this.webviewReadyCallbacks = [];
 
     return thread;
   }
@@ -417,6 +426,70 @@ export abstract class WebviewBase implements vscode.Disposable {
       // Add to pending callbacks
       this.webviewReadyCallbacks.push(callback);
     }
+  }
+
+  public waitForWebviewHost(timeoutMs = 15_000): Promise<WebviewHostApi> {
+    if (this.isDisposed) {
+      return Promise.reject(
+        new Error("Target task panel was closed before becoming ready."),
+      );
+    }
+    if (this.webviewHost) {
+      return Promise.resolve(this.webviewHost);
+    }
+    if (timeoutMs <= 0) {
+      return Promise.reject(
+        new Error(
+          `Timed out waiting for target task panel to initialize (${timeoutMs}ms).`,
+        ),
+      );
+    }
+    return new Promise<WebviewHostApi>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.disposeCallbacks.delete(onDispose);
+        const idx = this.webviewReadyCallbacks.indexOf(onReady);
+        if (idx >= 0) this.webviewReadyCallbacks.splice(idx, 1);
+      };
+      const onReady = () => {
+        if (settled || !this.webviewHost) return;
+        settled = true;
+        cleanup();
+        resolve(this.webviewHost);
+      };
+      const onDispose = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(
+          new Error("Target task panel was closed before becoming ready."),
+        );
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(
+          new Error(
+            `Timed out waiting for target task panel to initialize (${timeoutMs}ms).`,
+          ),
+        );
+      }, timeoutMs);
+      this.disposeCallbacks.add(onDispose);
+      this.webviewReadyCallbacks.push(onReady);
+    });
+  }
+
+  public onDisposed(callback: () => void): () => void {
+    if (this.isDisposed) {
+      callback();
+      return () => {};
+    }
+    this.disposeCallbacks.add(callback);
+    return () => {
+      this.disposeCallbacks.delete(callback);
+    };
   }
 
   private createVSCodeHostApi(): VSCodeHostApi {
@@ -443,12 +516,21 @@ export abstract class WebviewBase implements vscode.Disposable {
         this.sessionState = { ...this.sessionState, ...state };
       },
       readResourceURI: this.getReadResourceURI(),
+      ...bindPanelOwnershipHostApi(() => this.getPanelTaskId(), vscodeHost),
       notifyFocusChanged: async (focused) => {
         this.onFocusChanged(focused);
       },
     };
 
     return wrapper;
+  }
+
+  /**
+   * Host-authoritative root task UID for task editor panels; undefined for
+   * sidebar and standalone webviews.
+   */
+  protected getPanelTaskId(): string | undefined {
+    return undefined;
   }
 
   /**
@@ -463,6 +545,13 @@ export abstract class WebviewBase implements vscode.Disposable {
   protected abstract getReadResourceURI(): VSCodeHostApi["readResourceURI"];
 
   public dispose(): void {
+    if (this.isDisposed) return;
+    this.isDisposed = true;
+    for (const callback of [...this.disposeCallbacks]) {
+      callback();
+    }
+    this.disposeCallbacks.clear();
+    this.webviewReadyCallbacks.length = 0;
     // Clean up disposables
     for (const d of this.disposables) {
       d.dispose();

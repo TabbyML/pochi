@@ -103,7 +103,7 @@ export function createTopLevelTaskStartedResult(
     ? `\nIt works in the worktree at ${worktree.path}${worktree.branch ? ` (branch ${worktree.branch})` : ""}, created from the HEAD commit of the current working directory; its changes are not applied to the current workspace.`
     : "";
   return `Started top-level task ${taskId} in its own tab. It runs independently and the user can follow and continue it there; its result is not returned to you.${location}
-Its transcript is updated at the end of each of its turns at pochi://$/transcripts/${taskId}.md. Read it only when you need its progress or outcome.`;
+Its transcript is updated at the end of each of its turns at pochi://$/transcripts/${taskId}.md. Read it only when you need its progress or outcome. You can send follow-up or steering messages to it with sendMessage using taskId ${taskId}.`;
 }
 
 /**

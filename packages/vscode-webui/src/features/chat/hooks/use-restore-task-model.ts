@@ -34,20 +34,23 @@ export const useRestoreTaskModel = ({
     info.type === "compact-task" || info.type === "new-task"
       ? info.modelId
       : undefined;
+  const requestedModelId =
+    infoModelId ??
+    (info.type === "new-task" ? undefined : task?.modelId) ??
+    undefined;
   const targetModelId = useMemo(
-    () => resolveModelFromId(infoModelId, models)?.id,
-    [infoModelId, models],
+    () => resolveModelFromId(requestedModelId, models)?.id,
+    [requestedModelId, models],
   );
 
   useEffect(() => {
     if (isModelsLoading || restored.current) return;
 
-    const modelId = targetModelId ?? task?.modelId;
-    if (modelId) {
+    if (targetModelId) {
       restored.current = true;
-      updateSelectedModelId(modelId);
+      updateSelectedModelId(targetModelId);
     }
-  }, [task?.modelId, targetModelId, updateSelectedModelId, isModelsLoading]);
+  }, [targetModelId, updateSelectedModelId, isModelsLoading]);
 
   // Once the requested model has been selected, later user changes must not
   // flip this back.
@@ -58,7 +61,7 @@ export const useRestoreTaskModel = ({
   }, [isSelected]);
 
   const isRestoring =
-    !!infoModelId &&
+    !!requestedModelId &&
     !settled &&
     (isModelsLoading || (!!targetModelId && !isSelected));
 

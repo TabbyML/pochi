@@ -31,6 +31,8 @@ import type {
   ResourceURI,
   Review,
   RuleFile,
+  SendMessageToTaskParams,
+  SendMessageToTaskResult,
   SessionState,
   SkillFile,
   TaskArchivedParams,
@@ -339,6 +341,14 @@ const VSCodeHostStub = {
       background?: boolean;
     },
   ): Promise<void> => {},
+
+  sendMessageToTask: async (
+    _params: SendMessageToTaskParams,
+  ): Promise<SendMessageToTaskResult> => {
+    throw new Error(
+      "sendMessageToTask is only supported inside the VS Code extension host.",
+    );
+  },
 
   openBrowserAgentSettingsPanel: (): void => {},
 

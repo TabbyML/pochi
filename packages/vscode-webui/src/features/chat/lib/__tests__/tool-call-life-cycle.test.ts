@@ -106,14 +106,20 @@ describe("ManagedToolCallLifeCycle top-level task spawn", () => {
         uid: "task-1",
         cwd: "/repo",
         prompt: "Fix the bug",
+        spawnedByTaskId: "parent",
       },
       { preview: false, background: true },
     );
     expect(store.subscribe).not.toHaveBeenCalled();
     expect(lifecycle.complete.reason).toBe("execute-finish");
-    const { result } = lifecycle.complete.result as { result: string };
+    const { result, taskId } = lifecycle.complete.result as {
+      result: string;
+      taskId: string;
+    };
+    expect(taskId).toBe("task-1");
     expect(result).toContain("Started top-level task task-1");
     expect(result).toContain("pochi://$/transcripts/task-1.md");
+    expect(result).toContain("sendMessage");
   });
 
   it("passes the canonical modelId when spawning a top-level task with model", async () => {
@@ -144,6 +150,7 @@ describe("ManagedToolCallLifeCycle top-level task spawn", () => {
         cwd: "/repo",
         prompt: "Fix the bug",
         modelId: "pochi/fast-model",
+        spawnedByTaskId: "parent",
       },
       { preview: false, background: true },
     );
@@ -205,7 +212,10 @@ describe("ManagedToolCallLifeCycle top-level task spawn", () => {
       generateBranchName: { prompt: "Fix it" },
     });
     expect(vscodeHostMock.openTaskInPanel).toHaveBeenCalledWith(
-      expect.objectContaining({ cwd: "/repo.worktree/fix-it" }),
+      expect.objectContaining({
+        cwd: "/repo.worktree/fix-it",
+        spawnedByTaskId: "parent",
+      }),
       { preview: false, background: true },
     );
     const { result } = lifecycle.complete.result as { result: string };
@@ -1023,5 +1033,180 @@ describe("foreground background handoff", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("ManagedToolCallLifeCycle sendMessage routing", () => {
+  it("routes non-local taskId to vscodeHost.sendMessageToTask for spawned top-level tasks", async () => {
+    vscodeHostMock.sendMessageToTask = vi.fn(async () => ({
+      success: true,
+      status: "interrupted",
+      taskId: "spawned-1",
+    }));
+    const { store } = makeJobStore();
+    const lifecycle = new ManagedToolCallLifeCycle(
+      store,
+      { toolName: "sendMessage", toolCallId: "sm-1" },
+      new AbortController().signal,
+    );
+
+    lifecycle.execute(
+      {
+        taskId: "spawned-1",
+        message: "Use vitest instead of mocha.",
+        interrupt: true,
+      },
+      { taskId: "parent-1" },
+    );
+
+    await vi.waitFor(() => expect(lifecycle.status).toBe("complete"));
+    expect(vscodeHostMock.sendMessageToTask).toHaveBeenCalledWith({
+      targetTaskId: "spawned-1",
+      senderTaskId: "parent-1",
+      message: "Use vitest instead of mocha.",
+      interrupt: true,
+    });
+    expect(lifecycle.complete.reason).toBe("execute-finish");
+    expect(lifecycle.complete.result).toEqual({
+      success: true,
+      status: "interrupted",
+      taskId: "spawned-1",
+    });
+  });
+
+  it("keeps local background subagents on BackgroundJobManager without calling vscodeHost", async () => {
+    vscodeHostMock.sendMessageToTask = vi.fn();
+    const { store, tasks } = makeJobStore();
+    tasks.set("sub-1", {
+      id: "sub-1",
+      parentId: "parent-1",
+      background: true,
+      status: "completed",
+      todos: [],
+      cwd: "/repo",
+    } as unknown as Task);
+    const lifecycle = new ManagedToolCallLifeCycle(
+      store,
+      { toolName: "sendMessage", toolCallId: "sm-sub" },
+      new AbortController().signal,
+    );
+
+    lifecycle.execute(
+      { taskId: "sub-1", message: "Check one more file." },
+      { taskId: "parent-1" },
+    );
+
+    await vi.waitFor(() => expect(lifecycle.status).toBe("complete"));
+    expect(vscodeHostMock.sendMessageToTask).not.toHaveBeenCalled();
+    expect(lifecycle.complete.result).toEqual({
+      success: true,
+      status: "resumed",
+      taskId: "sub-1",
+    });
+  });
+
+  it("keeps prefixed background job IDs on BackgroundJobManager", async () => {
+    vscodeHostMock.sendMessageToTask = vi.fn();
+    const { store } = makeJobStore();
+    const lifecycle = new ManagedToolCallLifeCycle(
+      store,
+      { toolName: "sendMessage", toolCallId: "sm-cmd" },
+      new AbortController().signal,
+    );
+
+    lifecycle.execute(
+      { taskId: "bgjob-cmd-123", message: "hello" },
+      { taskId: "parent-1" },
+    );
+
+    await vi.waitFor(() => expect(lifecycle.status).toBe("complete"));
+    expect(vscodeHostMock.sendMessageToTask).not.toHaveBeenCalled();
+    expect(lifecycle.complete.result).toEqual({
+      error:
+        'Failed to execute tool: "bgjob-cmd-123" is not a background subagent. sendMessage only supports background subagents.',
+    });
+  });
+
+  it("rejects self-messaging and empty messages before calling vscodeHost", async () => {
+    vscodeHostMock.sendMessageToTask = vi.fn();
+    const { store } = makeJobStore();
+
+    const selfLifecycle = new ManagedToolCallLifeCycle(
+      store,
+      { toolName: "sendMessage", toolCallId: "sm-self" },
+      new AbortController().signal,
+    );
+    selfLifecycle.execute(
+      { taskId: "parent-1", message: "Loop" },
+      { taskId: "parent-1" },
+    );
+    await vi.waitFor(() => expect(selfLifecycle.status).toBe("complete"));
+    expect(selfLifecycle.complete.result).toEqual({
+      error: "Failed to execute tool: A task cannot send a message to itself.",
+    });
+
+    const emptyLifecycle = new ManagedToolCallLifeCycle(
+      store,
+      { toolName: "sendMessage", toolCallId: "sm-empty" },
+      new AbortController().signal,
+    );
+    emptyLifecycle.execute(
+      { taskId: "spawned-1", message: "   \n " },
+      { taskId: "parent-1" },
+    );
+    await vi.waitFor(() => expect(emptyLifecycle.status).toBe("complete"));
+    expect(emptyLifecycle.complete.result).toEqual({
+      error: "Failed to execute tool: The message is empty.",
+    });
+    expect(vscodeHostMock.sendMessageToTask).not.toHaveBeenCalled();
+  });
+
+  it("surfaces host routing errors as tool errors", async () => {
+    vscodeHostMock.sendMessageToTask = vi.fn(async () => {
+      throw new Error(
+        'Task with taskId "other-task" not found or was not spawned by this task.',
+      );
+    });
+    const { store } = makeJobStore();
+    const lifecycle = new ManagedToolCallLifeCycle(
+      store,
+      { toolName: "sendMessage", toolCallId: "sm-err" },
+      new AbortController().signal,
+    );
+
+    lifecycle.execute(
+      { taskId: "other-task", message: "Hello" },
+      { taskId: "parent-1" },
+    );
+
+    await vi.waitFor(() => expect(lifecycle.status).toBe("complete"));
+    expect(lifecycle.complete.result).toEqual({
+      error:
+        'Failed to execute tool: Task with taskId "other-task" not found or was not spawned by this task.',
+    });
+  });
+
+  it("surfaces serialized host error results as tool errors", async () => {
+    vscodeHostMock.sendMessageToTask = vi.fn(async () => ({
+      error:
+        'Task with taskId "other-task" not found or was not spawned by this task.',
+    }));
+    const { store } = makeJobStore();
+    const lifecycle = new ManagedToolCallLifeCycle(
+      store,
+      { toolName: "sendMessage", toolCallId: "sm-err-result" },
+      new AbortController().signal,
+    );
+
+    lifecycle.execute(
+      { taskId: "other-task", message: "Hello" },
+      { taskId: "parent-1" },
+    );
+
+    await vi.waitFor(() => expect(lifecycle.status).toBe("complete"));
+    expect(lifecycle.complete.result).toEqual({
+      error:
+        'Failed to execute tool: Task with taskId "other-task" not found or was not spawned by this task.',
+    });
   });
 });

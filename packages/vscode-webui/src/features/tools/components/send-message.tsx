@@ -1,3 +1,7 @@
+import {
+  TaskReferenceBadge,
+  useTaskReference,
+} from "@/components/message/task-reference-badge";
 import { Badge } from "@/components/ui/badge";
 import { BackgroundTaskButton } from "@/features/chat";
 import { useBackgroundTaskState } from "@/lib/hooks/use-background-task-state";
@@ -13,13 +17,29 @@ import { StatusIcon } from "./status-icon";
 import { ExpandableToolContainer } from "./tool-container";
 import type { ToolProps } from "./types";
 
+const TopLevelTaskBadgeLabel = "Task";
+
 export const SendMessageTool: React.FC<ToolProps<"sendMessage">> = ({
   tool,
   isExecuting,
 }) => {
   const { t } = useTranslation();
+  const store = useDefaultStore();
   const input = tool.input;
   const targetId = input?.taskId;
+  const resolvedTaskId = targetId
+    ? (getSubAgentTaskId(targetId) ?? targetId)
+    : "";
+  const localTask = store.useQuery(
+    catalog.queries.makeTaskQuery(resolvedTaskId),
+  );
+  const { task: referencedTask } = useTaskReference(resolvedTaskId);
+  const isTopLevelTarget =
+    !!resolvedTaskId &&
+    !localTask &&
+    referencedTask !== undefined &&
+    !referencedTask.parentId;
+
   const error = getToolPartError(tool);
   const status: SendMessageStatus | undefined =
     tool.state === "output-available" && !error
@@ -27,19 +47,33 @@ export const SendMessageTool: React.FC<ToolProps<"sendMessage">> = ({
       : undefined;
   const interrupt = input?.interrupt === true;
 
-  const label = error
-    ? t("toolInvocation.sendMessageToSubagentFailed")
-    : status === "queued"
-      ? t("toolInvocation.sentMessageToSubagentQueued")
-      : status === "interrupted"
-        ? t("toolInvocation.sentMessageToSubagentInterrupted")
-        : status === "resumed"
-          ? t("toolInvocation.sentMessageToSubagentResumed")
-          : isExecuting
-            ? t("toolInvocation.sendingMessageToSubagent")
-            : interrupt
-              ? t("toolInvocation.sendMessageToSubagentInterrupt")
-              : t("toolInvocation.sendMessageToSubagent");
+  const label = isTopLevelTarget
+    ? error
+      ? t("toolInvocation.sendMessageToTaskFailed")
+      : status === "queued"
+        ? t("toolInvocation.sentMessageToTaskQueued")
+        : status === "interrupted"
+          ? t("toolInvocation.sentMessageToTaskInterrupted")
+          : status === "resumed"
+            ? t("toolInvocation.sentMessageToTaskResumed")
+            : isExecuting
+              ? t("toolInvocation.sendingMessageToTask")
+              : interrupt
+                ? t("toolInvocation.sendMessageToTaskInterrupt")
+                : t("toolInvocation.sendMessageToTask")
+    : error
+      ? t("toolInvocation.sendMessageToSubagentFailed")
+      : status === "queued"
+        ? t("toolInvocation.sentMessageToSubagentQueued")
+        : status === "interrupted"
+          ? t("toolInvocation.sentMessageToSubagentInterrupted")
+          : status === "resumed"
+            ? t("toolInvocation.sentMessageToSubagentResumed")
+            : isExecuting
+              ? t("toolInvocation.sendingMessageToSubagent")
+              : interrupt
+                ? t("toolInvocation.sendMessageToSubagentInterrupt")
+                : t("toolInvocation.sendMessageToSubagent");
 
   const title = (
     <>
@@ -57,7 +91,19 @@ export const SendMessageTool: React.FC<ToolProps<"sendMessage">> = ({
             className="flex flex-col gap-1.5 rounded-md border px-2 py-1.5"
             aria-label="subagent-message"
           >
-            {targetId && <SubagentTarget targetId={targetId} />}
+            {targetId &&
+              (isTopLevelTarget ? (
+                <TopLevelTaskTarget taskId={resolvedTaskId} />
+              ) : localTask ? (
+                <SubagentTarget
+                  taskId={resolvedTaskId}
+                  title={localTask.title}
+                />
+              ) : (
+                <code className="truncate bg-transparent p-0 font-mono text-muted-foreground text-xs">
+                  {targetId}
+                </code>
+              ))}
             {input?.message && (
               <div className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-2 text-sm">
                 {input.message}
@@ -70,26 +116,39 @@ export const SendMessageTool: React.FC<ToolProps<"sendMessage">> = ({
   );
 };
 
-/** The subagent a message goes to: its agent, title, and live status. */
-function SubagentTarget({ targetId }: { targetId: string }) {
+/** A spawned top-level task target: Task badge and clickable title. */
+function TopLevelTaskTarget({ taskId }: { taskId: string }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2 text-sm">
+      <Badge
+        variant="secondary"
+        className="inline-flex h-5 shrink-0 py-0 align-top"
+      >
+        {TopLevelTaskBadgeLabel}
+      </Badge>
+      <TaskReferenceBadge
+        id={taskId}
+        variant="plain"
+        className="min-w-0 flex-1 truncate text-muted-foreground"
+      />
+    </div>
+  );
+}
+
+/** A local background subagent target: its agent badge, title, and live status. */
+function SubagentTarget({
+  taskId,
+  title: localTaskTitle,
+}: {
+  taskId: string;
+  title: string | null | undefined;
+}) {
   const { t } = useTranslation();
-  const taskId = getSubAgentTaskId(targetId) ?? targetId;
-  const store = useDefaultStore();
-  const task = store.useQuery(catalog.queries.makeTaskQuery(taskId));
   const { backgroundTaskState } = useBackgroundTaskState(taskId);
   const status = useBackgroundSubagentStatus(taskId);
 
-  // Not a subagent of this workspace, e.g. an id the model got wrong.
-  if (!task) {
-    return (
-      <code className="truncate bg-transparent p-0 font-mono text-muted-foreground text-xs">
-        {targetId}
-      </code>
-    );
-  }
-
   const agentType = backgroundTaskState?.agentType || "Subagent";
-  const title = task.title || t("backgroundTasks.untitled");
+  const title = localTaskTitle || t("backgroundTasks.untitled");
   return (
     <div className="flex min-w-0 items-center gap-2 text-sm">
       <Badge

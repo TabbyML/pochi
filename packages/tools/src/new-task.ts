@@ -163,7 +163,7 @@ When NOT to use the newTask tool:
 Usage notes:
 1. Launch agents with independent, non-overlapping assignments concurrently whenever possible; to do that, use a single message with multiple tool uses
 2. When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result.
-3. Write a highly detailed prompt so the agent can work autonomously, and specify exactly what information it should return in its final message. A background subagent can later receive follow-up instructions with sendMessage (using its taskId), which also resumes it after it has finished; foreground subagents and spawned top-level tasks (spawn: "task") cannot.
+3. Write a highly detailed prompt so the agent can work autonomously, and specify exactly what information it should return in its final message. A background subagent or spawned top-level task (spawn: "task") can later receive follow-up instructions with sendMessage (using its taskId), which also resumes it after it has finished; foreground subagents cannot.
 4. The agent's outputs should generally be trusted
 5. Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.), since it is not aware of the user's intent
 6. If the agent description mentions that it should be used proactively, then you should try your best to use it without the user having to ask for it first. Use your judgement.
@@ -173,7 +173,7 @@ Usage notes:
    - The user follows and continues the task in its own tab, so you do not need to relay its result.
    - It does not see your conversation. Write a self-contained prompt with all the context it needs; do not ask it to report back to you.
    - It always runs the default agent. Leave agentType empty; if the work suits a specialized agent, say so in the prompt.
-   - To check its progress or outcome later, read its transcript with readFile.
+   - To check its progress or outcome later, read its transcript with readFile. You can also send it follow-up or steering instructions with sendMessage using its taskId.
       `.trim(),
     inputSchema,
     outputSchema: z.object({
@@ -182,7 +182,7 @@ Usage notes:
         .string()
         .optional()
         .describe(
-          "Present when the subagent was started in the background; can be passed to sendMessage to follow up, steer, or resume it.",
+          "Present when the subagent was started in the background or when spawning a top-level task; can be passed to sendMessage to follow up, steer, or resume it.",
         ),
       backgroundJobId: z
         .string()

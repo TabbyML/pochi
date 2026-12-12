@@ -16,6 +16,7 @@ import type {
 import type {
   McpConfigOverride,
   QueuedUserInputRecord,
+  SpawnedTaskMetadata,
 } from "@getpochi/common/vscode-webui-bridge";
 import { computed, signal } from "@preact/signals-core";
 import * as runExclusive from "run-exclusive";
@@ -32,6 +33,7 @@ type TaskStateData = {
   backgroundTaskState?: BackgroundTaskState;
   backgroundJobNotifications?: BackgroundJobNotificationQueueEntry[];
   queuedUserInputs?: QueuedUserInputRecord[];
+  spawnedBy?: SpawnedTaskMetadata;
   // unix timestamp in milliseconds
   updatedAt: number;
 };
@@ -345,5 +347,51 @@ export class TaskDataStore {
 
   getBackgroundTaskStateSignal(taskId: string) {
     return computed(() => this.state.value[taskId]?.backgroundTaskState);
+  }
+
+  getSpawnedBy(taskId: string): SpawnedTaskMetadata | undefined {
+    return this.getTaskState(taskId)?.spawnedBy;
+  }
+
+  async setSpawnedBy(
+    taskId: string,
+    spawnedBy: SpawnedTaskMetadata,
+  ): Promise<boolean> {
+    let created = false;
+    await this.updateTasks((state) => {
+      const existing = state[taskId]?.spawnedBy;
+      if (existing) {
+        if (
+          existing.parentTaskId === spawnedBy.parentTaskId &&
+          existing.cwd === spawnedBy.cwd
+        ) {
+          return undefined;
+        }
+        throw new Error(`Task "${taskId}" already has a recorded parent task.`);
+      }
+      created = true;
+      return { [taskId]: { spawnedBy } };
+    });
+    return created;
+  }
+
+  async clearSpawnedBy(
+    taskId: string,
+    expected?: SpawnedTaskMetadata,
+  ): Promise<void> {
+    await this.updateTasks((state) => {
+      const existing = state[taskId]?.spawnedBy;
+      if (!existing) {
+        return undefined;
+      }
+      if (
+        expected &&
+        (existing.parentTaskId !== expected.parentTaskId ||
+          existing.cwd !== expected.cwd)
+      ) {
+        return undefined;
+      }
+      return { [taskId]: { spawnedBy: undefined } };
+    });
   }
 }

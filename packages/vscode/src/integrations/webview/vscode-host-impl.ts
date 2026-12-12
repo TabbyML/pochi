@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { executeCommandWithPty } from "@/integrations/terminal/execute-command-with-pty";
@@ -114,6 +115,8 @@ import {
   type ResourceURI,
   type Review,
   type RuleFile,
+  type SendMessageToTaskParams,
+  type SendMessageToTaskResult,
   type SessionState,
   type SkillFile,
   type TaskArchivedParams,
@@ -172,7 +175,11 @@ import {
 } from "../terminal-link-provider/url-utils";
 // biome-ignore lint/style/useImportType: needed for dependency injection
 import { TerminalState } from "../terminal/terminal-state";
-import { PochiTaskEditorProvider } from "./webview-panel";
+import {
+  openTaskWithOwnership,
+  routeSendMessageToTask,
+} from "./send-message-to-task";
+import { PochiTaskEditorProvider, PochiWebviewPanel } from "./webview-panel";
 import { PochiWebviewStandalonePanel } from "./webview-standalone-panel";
 import {
   openWidgetPreview as openWidgetPreviewPanel,
@@ -180,6 +187,7 @@ import {
 } from "./widget-html-actions";
 
 const logger = getLogger("VSCodeHostImpl");
+const ReopeningTaskPanels = new Map<string, Promise<void>>();
 
 @scoped(Lifecycle.ContainerScoped)
 @injectable()
@@ -1025,10 +1033,53 @@ export class VSCodeHostImpl implements VSCodeHostApi, vscode.Disposable {
   ): Promise<void> => {
     const isPochiLayoutEnabled =
       !!this.pochiConfiguration.advancedSettings.value.pochiLayout?.enabled;
-    await PochiTaskEditorProvider.openTaskEditor(params, {
-      ...options,
-      preview: isPochiLayoutEnabled ? options?.preview : false,
+    await openTaskWithOwnership(params, {
+      setSpawnedBy: (taskId, metadata) =>
+        this.taskStateStore.setSpawnedBy(taskId, metadata),
+      clearSpawnedBy: (taskId, expected) =>
+        this.taskStateStore.clearSpawnedBy(taskId, expected),
+      openEditor: () =>
+        PochiTaskEditorProvider.openTaskEditor(params, {
+          ...options,
+          preview: isPochiLayoutEnabled ? options?.preview : false,
+        }),
+      onRollbackError: (taskId, rollbackError) => {
+        logger.warn("Failed to roll back spawnedBy after open failure", {
+          taskId,
+          error: rollbackError,
+        });
+      },
     });
+  };
+
+  sendMessageToTask = async (
+    params: SendMessageToTaskParams,
+  ): Promise<SendMessageToTaskResult> => {
+    try {
+      return await routeSendMessageToTask(params, {
+        getSpawnedBy: (taskId) => this.taskStateStore.getSpawnedBy(taskId),
+        hasPanel: (taskId) => PochiWebviewPanel.hasPanel(taskId),
+        reopenPanel: async (taskId, cwd) => {
+          const stat = await fs.stat(cwd).catch(() => undefined);
+          if (!stat?.isDirectory()) {
+            throw new Error(`Working directory "${cwd}" no longer exists.`);
+          }
+          await PochiTaskEditorProvider.openTaskEditor(
+            { type: "open-task", uid: taskId, cwd },
+            { preview: false, background: true },
+          );
+        },
+        deliverToPanel: (taskId, deliverParams, timeoutMs) =>
+          PochiWebviewPanel.deliverExternalMessage(
+            taskId,
+            deliverParams,
+            timeoutMs,
+          ),
+        reopeningPanels: ReopeningTaskPanels,
+      });
+    } catch (error) {
+      return { error: toErrorMessage(error) };
+    }
   };
 
   openBrowserAgentSettingsPanel: VSCodeHostApi["openBrowserAgentSettingsPanel"] =

@@ -39,7 +39,10 @@ const store = {
       : [{ data: { role: "assistant", parts: [state.tool] } }],
 };
 vi.mock("@/lib/use-default-store", () => ({ useDefaultStore: () => store }));
-vi.mock("@/lib/vscode", () => ({ vscodeHost: { onTaskRunning: vi.fn() } }));
+vi.mock("@/lib/vscode", () => ({
+  vscodeHost: { onTaskRunning: vi.fn() },
+  setDeliverExternalMessage: () => () => {},
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));

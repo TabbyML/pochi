@@ -32,18 +32,37 @@ export class BatchExecuteManager {
     if (existing) return existing;
     const run = this.queues.get(taskId)?.start();
     if (!run) return;
-    this.active.set(taskId, run);
-    void run
-      .finally(() => {
-        if (this.active.get(taskId) === run) this.active.delete(taskId);
-      })
-      .catch(() => undefined);
-    return run;
+    const tracked = run.finally(() => {
+      if (this.active.get(taskId) === tracked) this.active.delete(taskId);
+    });
+    this.active.set(taskId, tracked);
+    void tracked.catch(() => undefined);
+    return tracked;
   }
 
   /** Abort queued tool calls for `taskId` by clearing pending items that have not started yet. */
   abort(taskId: string, reason: ToolCallCancelReason = "user-abort") {
     return this.queues.get(taskId)?.abort(reason);
+  }
+
+  /** Whether a tool execution queue is synchronously active for `taskId`. */
+  isActive(taskId: string): boolean {
+    return this.active.has(taskId);
+  }
+
+  /** Resolves once the active tool batch for `taskId` finishes (or immediately if idle). */
+  whenIdle(taskId: string): Promise<void> {
+    return (
+      this.active.get(taskId)?.then(
+        () => undefined,
+        () => undefined,
+      ) ?? Promise.resolve()
+    );
+  }
+
+  /** Skip queued tool calls that have not started yet while running calls finish. */
+  interrupt(taskId: string, reason: ToolCallCancelReason = "steered"): boolean {
+    return this.queues.get(taskId)?.interrupt(reason) ?? false;
   }
 
   async stop(taskId: string, reason: ToolCallCancelReason = "user-abort") {

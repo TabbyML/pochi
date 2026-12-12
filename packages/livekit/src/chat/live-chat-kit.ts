@@ -865,6 +865,9 @@ export class LiveChatKit<
     return this.pendingInputSnapshot;
   }
 
+  /** Resolves once initial persisted queued user inputs have been loaded. */
+  whenQueuedUserInputsLoaded = (): Promise<void> => this.queuedUserInputsLoad;
+
   /**
    * Queues a user message that arrived while the agent is busy. It is
    * delivered with the next request that goes out anyway, such as the

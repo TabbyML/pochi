@@ -334,3 +334,43 @@ it("stop waits for both active execution and asynchronous cancellation", async (
   await stop;
   expect(stopped).toBe(true);
 });
+
+describe("BatchExecuteManager – interrupt (steering)", () => {
+  it("skips unstarted queued calls while letting the running call finish", async () => {
+    const manager = new BatchExecuteManager();
+    let finishFirst!: () => void;
+    const firstCancel = vi.fn();
+    const firstRun = vi.fn(
+      () =>
+        new Promise<BatchedToolCallResult>((resolve) => {
+          finishFirst = () => resolve({ kind: "success" });
+        }),
+    );
+    const second = makeCall("writeToFile");
+
+    manager.enqueue("task-1", {
+      toolCallId: "tc-first",
+      toolName: "writeToFile",
+      input: {},
+      run: firstRun,
+      cancel: firstCancel,
+    });
+    manager.enqueue("task-1", second.call);
+
+    const queuePromise = manager.processQueue("task-1");
+    await vi.waitFor(() => expect(firstRun).toHaveBeenCalledOnce());
+
+    expect(manager.interrupt("task-1", "steered")).toBe(true);
+    expect(firstCancel).not.toHaveBeenCalled();
+
+    // Already interrupted or missing queue returns false.
+    expect(manager.interrupt("task-1", "steered")).toBe(false);
+    expect(manager.interrupt("missing-task", "steered")).toBe(false);
+
+    finishFirst();
+    await queuePromise;
+
+    expect(second.cancel).toHaveBeenCalledWith("steered");
+    expect(second.run).not.toHaveBeenCalled();
+  });
+});

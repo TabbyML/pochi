@@ -53,6 +53,10 @@ import {
   type PendingInputController,
   useChatSubmit,
 } from "../hooks/use-chat-submit";
+import {
+  type SteeredBatchState,
+  useExternalMessageReceiver,
+} from "../hooks/use-external-message-receiver";
 import { useInlineCompactTask } from "../hooks/use-inline-compact-task";
 import { useNewCompactTask } from "../hooks/use-new-compact-task";
 import { toDraftMessage } from "../hooks/use-pending-input-sink";
@@ -93,6 +97,11 @@ interface ChatToolbarProps {
   onTodoPausedChange: (paused: boolean) => void;
   onUpdateIsPublicShared?: (isPublicShared: boolean) => void;
   taskId: string;
+  isSeedInitializing?: boolean;
+  isRestoringModel?: boolean;
+  isMcpConfigLoading?: boolean;
+  isChatBusy?: () => boolean;
+  steeredBatchRef?: React.RefObject<SteeredBatchState | undefined>;
   isRepairingMermaid?: boolean;
   mcpConfigOverride?: McpConfigOverride;
   getSystemPrompt?: () => string | undefined;
@@ -124,6 +133,11 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
   onTodoPausedChange,
   onUpdateIsPublicShared,
   taskId,
+  isSeedInitializing = false,
+  isRestoringModel = false,
+  isMcpConfigLoading = false,
+  isChatBusy,
+  steeredBatchRef,
   isRepairingMermaid = false,
   mcpConfigOverride,
   getSystemPrompt,
@@ -177,6 +191,7 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
     selectedModel,
     selectedModelFromStore, // for fallback display
     isLoading: isModelsLoading,
+    isSelectingInitialModel = false,
     isFetching: isFetchingModels,
     reload: reloadModels,
     updateSelectedModelId,
@@ -228,6 +243,7 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
   const blockingState = useBlockingOperations(blockingOperations);
 
   const {
+    isAboutToExecuteWithAutoApprove,
     isRunning,
     isSubmitEnabled,
     isStopEnabled,
@@ -286,6 +302,29 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
     taskId,
     isTodoMode: todoModeSelected,
     onTodoModeSubmitted: resetTodoMode,
+  });
+
+  useExternalMessageReceiver({
+    taskId,
+    isSubTask,
+    isLoading,
+    isChatBusy,
+    isAboutToExecuteWithAutoApprove,
+    allowSendMessage,
+    isBlockingBusy: blockingState.isBusy,
+    isSeedInitializing,
+    isModelsLoading:
+      isModelsLoading || isSelectingInitialModel || isRestoringModel,
+    isModelValid: !!selectedModel,
+    isMcpConfigLoading,
+    taskStatus: task?.status,
+    pendingApproval,
+    messages,
+    pendingInput,
+    pendingInputController,
+    steeredBatchRef,
+    stopChat: chat.stop,
+    sendPendingInput,
   });
 
   const chatInputFormRef = useRef<ChatInputFormHandle>(null);

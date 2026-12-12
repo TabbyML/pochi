@@ -10,8 +10,15 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/components/message/task-reference-badge", () => ({
-  TaskReferenceBadge: () => null,
-  useTaskReference: () => ({ task: undefined, displayTitle: "" }),
+  TaskReferenceBadge: ({ id }: { id: string }) => (
+    <span data-testid="task-reference-badge">
+      {mocks.referencedTask?.title ?? id}
+    </span>
+  ),
+  useTaskReference: () => ({
+    task: mocks.referencedTask,
+    displayTitle: mocks.referencedTask?.title ?? "",
+  }),
 }));
 
 vi.mock("../status-icon", () => ({
@@ -46,6 +53,9 @@ vi.mock("../new-task/background-status-icon", () => ({
 const mocks = vi.hoisted(() => ({
   knownTask: true,
   subagentStatus: "running" as string | undefined,
+  referencedTask: undefined as
+    | { id: string; title: string; cwd: string; parentId?: string | null }
+    | undefined,
 }));
 
 type Tool = ToolProps<"sendMessage">["tool"];
@@ -214,5 +224,140 @@ describe("SendMessageTool", () => {
     expect(
       screen.getByText("toolInvocation.sendingMessageToSubagent"),
     ).toBeTruthy();
+  });
+
+  it("renders a Task badge, TaskReferenceBadge, and task labels for a spawned top-level task", () => {
+    mocks.knownTask = false;
+    mocks.subagentStatus = undefined;
+    mocks.referencedTask = {
+      id: "spawned-task-1",
+      title: "Migrate auth middleware",
+      cwd: "/repo.worktree/auth",
+    };
+    try {
+      const { rerender } = renderTool({
+        type: "tool-sendMessage",
+        toolCallId: "call-top",
+        state: "input-available",
+        input: {
+          taskId: "spawned-task-1",
+          message: "Use bearer tokens for internal routes.",
+        },
+      });
+      expect(screen.getByText("toolInvocation.sendMessageToTask")).toBeTruthy();
+      expect(screen.getByText("Task")).toBeTruthy();
+      expect(screen.getByTestId("task-reference-badge").textContent).toBe(
+        "Migrate auth middleware",
+      );
+
+      rerender(
+        <SendMessageTool
+          isExecuting={false}
+          isLoading={false}
+          tool={{
+            type: "tool-sendMessage",
+            toolCallId: "call-top",
+            state: "output-available",
+            input: {
+              taskId: "spawned-task-1",
+              message: "Use bearer tokens for internal routes.",
+              interrupt: true,
+            },
+            output: {
+              success: true,
+              status: "interrupted",
+              taskId: "spawned-task-1",
+            },
+          }}
+        />,
+      );
+      expect(
+        screen.getByText("toolInvocation.sentMessageToTaskInterrupted"),
+      ).toBeTruthy();
+
+      rerender(
+        <SendMessageTool
+          isExecuting={false}
+          isLoading={false}
+          tool={{
+            type: "tool-sendMessage",
+            toolCallId: "call-top",
+            state: "output-available",
+            input: {
+              taskId: "spawned-task-1",
+              message: "Resume work.",
+            },
+            output: {
+              success: true,
+              status: "resumed",
+              taskId: "spawned-task-1",
+            },
+          }}
+        />,
+      );
+      expect(
+        screen.getByText("toolInvocation.sentMessageToTaskResumed"),
+      ).toBeTruthy();
+
+      render(
+        <ToolCallLite
+          showStatusIcon={false}
+          tools={[
+            {
+              type: "tool-sendMessage",
+              toolCallId: "call-top-lite",
+              state: "input-available",
+              input: {
+                taskId: "spawned-task-1",
+                message: "Resume work.",
+              },
+            },
+          ]}
+        />,
+      );
+      expect(
+        screen.getByText("toolInvocation.sendingMessageToTask"),
+      ).toBeTruthy();
+    } finally {
+      mocks.knownTask = true;
+      mocks.subagentStatus = "running";
+      mocks.referencedTask = undefined;
+    }
+  });
+
+  it("keeps subagent labels when history reference belongs to a subtask with parentId", () => {
+    mocks.knownTask = false;
+    mocks.subagentStatus = undefined;
+    mocks.referencedTask = {
+      id: "subtask-in-history",
+      title: "Inspect logs",
+      cwd: "/repo",
+      parentId: "root-task-1",
+    };
+    try {
+      render(
+        <ToolCallLite
+          showStatusIcon={false}
+          tools={[
+            {
+              type: "tool-sendMessage",
+              toolCallId: "call-sub-lite",
+              state: "input-available",
+              input: {
+                taskId: "subtask-in-history",
+                message: "Check stderr too.",
+              },
+            },
+          ]}
+        />,
+      );
+      expect(
+        screen.getByText("toolInvocation.sendingMessageToSubagent"),
+      ).toBeTruthy();
+    } finally {
+      mocks.knownTask = true;
+      mocks.subagentStatus = "running";
+      mocks.referencedTask = undefined;
+    }
   });
 });

@@ -217,4 +217,26 @@ describe("useSelectedModels", () => {
       name: mocks.publicModel.name,
     });
   });
+
+  it("reports isSelectingInitialModel while an initial default model is pending selection", () => {
+    mocks.selectedModel = undefined;
+    mocks.modelList = [mocks.publicModel];
+    const { result, rerender } = renderHook(() => useSelectedModels());
+    expect(result.current.isSelectingInitialModel).toBe(true);
+
+    mocks.selectedModel = {
+      id: mocks.publicModel.id,
+      name: mocks.publicModel.name,
+    };
+    rerender();
+    expect(result.current.isSelectingInitialModel).toBe(false);
+
+    // No selectable models (only inaccessible super model) settles to false immediately.
+    mocks.selectedModel = undefined;
+    mocks.modelList = [mocks.superModel];
+    mocks.modelAccess.superModels = false;
+    mocks.modelAccess.isLoading = false;
+    rerender();
+    expect(result.current.isSelectingInitialModel).toBe(false);
+  });
 });

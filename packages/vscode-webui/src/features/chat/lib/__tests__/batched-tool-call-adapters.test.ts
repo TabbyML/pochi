@@ -1,6 +1,9 @@
 import { blobStore } from "@/lib/remote-blob-store";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createSubtaskBatchedToolCall } from "../batched-tool-call-adapters";
+import {
+  createBatchedToolCallFromLifecycle,
+  createSubtaskBatchedToolCall,
+} from "../batched-tool-call-adapters";
 
 const executeToolCall = vi.fn();
 vi.mock("@/lib/vscode", () => ({
@@ -124,6 +127,44 @@ describe("createSubtaskBatchedToolCall", () => {
       tool: "readFile",
       toolCallId: "tool-call-2",
       output: textResult,
+    });
+  });
+});
+
+describe("createBatchedToolCallFromLifecycle", () => {
+  it("forwards steered cancellation reason without rewriting to user-abort", async () => {
+    let completeListener: ((state: unknown) => void) | undefined;
+    const abort = vi.fn((reason: string) => {
+      completeListener?.({ type: "complete", reason, result: {} });
+    });
+    const lifecycle = {
+      status: "init",
+      execute: vi.fn(),
+      abort,
+      on: vi.fn((event: string, listener: (state: unknown) => void) => {
+        if (event === "complete") completeListener = listener;
+        return () => {};
+      }),
+    };
+
+    const batched = createBatchedToolCallFromLifecycle({
+      toolCall: {
+        type: "tool-writeToFile",
+        toolCallId: "tc-steer",
+        state: "input-available",
+        input: { path: "a.ts" },
+      } as never,
+      lifecycle: lifecycle as never,
+      executeOptions: { taskId: "task-1" },
+    });
+
+    const runPromise = batched.run();
+    batched.cancel("steered");
+
+    expect(abort).toHaveBeenCalledWith("steered");
+    expect(await runPromise).toEqual({
+      kind: "cancelled",
+      reason: "steered",
     });
   });
 });

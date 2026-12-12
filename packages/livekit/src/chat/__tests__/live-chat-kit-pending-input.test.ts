@@ -402,6 +402,36 @@ describe("isInterruptedAssistantResponse", () => {
   });
 });
 
+describe("whenQueuedUserInputsLoaded", () => {
+  it("resolves once persisted queued user inputs finish loading so flush succeeds immediately", async () => {
+    let finishLoad!: (items: QueuedUserInput[]) => void;
+    const chatKit = makeChatKit({
+      storage: {
+        load: () =>
+          new Promise<QueuedUserInput[]>((resolve) => {
+            finishLoad = resolve;
+          }),
+        save: async () => undefined,
+      },
+    });
+
+    let loaded = false;
+    const ready = chatKit.whenQueuedUserInputsLoaded().then(() => {
+      loaded = true;
+    });
+    await flushStorage();
+    expect(loaded).toBe(false);
+
+    finishLoad([]);
+    await ready;
+    expect(loaded).toBe(true);
+
+    chatKit.queueUserInput({ parts: textParts("follow-up") });
+    expect(chatKit.flushPendingInput({ automatic: false })).toBe(true);
+    expect(chatKit.chat.sentMessages).toHaveLength(1);
+  });
+});
+
 const getters = { getLLM: () => ({ id: "test-model" }) as never };
 
 function makeChatKit(pendingInput?: LiveChatKitPendingInputOptions) {

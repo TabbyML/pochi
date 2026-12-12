@@ -50,6 +50,7 @@ import { useAbortBeforeNavigation } from "./hooks/use-abort-before-navigation";
 import { useChatInitialization } from "./hooks/use-chat-initialization";
 import { useChatMemory } from "./hooks/use-chat-memory";
 import { useChatNotifications } from "./hooks/use-chat-notifications";
+import type { SteeredBatchState } from "./hooks/use-external-message-receiver";
 import { useForkTask } from "./hooks/use-fork-task";
 import { useKeepTaskEditor } from "./hooks/use-keep-task-editor";
 import {
@@ -115,6 +116,7 @@ function Chat({
   const todoPausedRef = useLatest(todoPaused);
   const todoModeActiveRef = useRef(false);
   const lastAutoContinueStateRef = useRef<string | undefined>(undefined);
+  const steeredBatchRef = useRef<SteeredBatchState | undefined>(undefined);
   const onTakeUserInputsRef = useRef<
     ((inputs: readonly QueuedUserInput[]) => void) | undefined
   >(undefined);
@@ -156,6 +158,7 @@ function Chat({
       : undefined;
   const {
     isLoading: isModelsLoading,
+    isSettingsHydrated = true,
     models,
     selectedModel,
     updateSelectedModelId,
@@ -205,7 +208,7 @@ function Chat({
   const { isRestoring: isRestoringModel } = useRestoreTaskModel({
     task,
     info,
-    isModelsLoading,
+    isModelsLoading: isModelsLoading || !isSettingsHydrated,
     models,
     selectedModelId: selectedModel?.id,
     updateSelectedModelId,
@@ -292,6 +295,10 @@ function Chat({
         !candidateLastMessageState ||
         getLastMessageState(chatKit.chat.messages) !== candidateLastMessageState
       ) {
+        return false;
+      }
+
+      if (steeredBatchRef.current !== undefined) {
         return false;
       }
 
@@ -507,6 +514,28 @@ function Chat({
     t,
   });
 
+  const isChatBusy = useCallback(
+    () =>
+      chatKit.chat.status === "submitted" ||
+      chatKit.chat.status === "streaming",
+    [chatKit],
+  );
+
+  const hasPendingSeedInit =
+    !isSubTask &&
+    !chatKit.inited &&
+    info.type === "new-task" &&
+    Boolean(
+      info.prompt ||
+        (info.todos?.length ?? 0) > 0 ||
+        (info.files?.length ?? 0) > 0 ||
+        (info.pastedTextFiles?.length ?? 0) > 0 ||
+        info.activeSelection ||
+        (info.terminalContextSelections?.length ?? 0) > 0 ||
+        (info.invokedSkills?.length ?? 0) > 0 ||
+        (info.invokedCustomAgents?.length ?? 0) > 0,
+    );
+
   if (initializationError) throw initializationError;
   if (isInitializing) {
     return <ChatSkeleton />;
@@ -563,6 +592,11 @@ function Chat({
           showRenderWidgetFixButton={showRenderWidgetFixButton}
           onUpdateIsPublicShared={chatKit.updateIsPublicShared}
           taskId={uid}
+          isSeedInitializing={hasPendingSeedInit}
+          isRestoringModel={isRestoringModel}
+          isMcpConfigLoading={isMcpConfigLoading}
+          isChatBusy={isChatBusy}
+          steeredBatchRef={steeredBatchRef}
           isRepairingMermaid={!!repairingChart}
           mcpConfigOverride={mcpConfigOverride}
           getSystemPrompt={() => chatKit.latestSystemPrompt}

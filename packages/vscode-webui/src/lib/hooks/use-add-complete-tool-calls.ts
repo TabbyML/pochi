@@ -195,6 +195,7 @@ function overrideResult(complete: ToolCallLifeCycle["complete"]) {
     case "user-abort":
     case "user-reject":
     case "previous-tool-call-failed":
+    case "steered":
       output.error = getToolCallErrorMessage(reason);
       break;
     case "execute-finish":
