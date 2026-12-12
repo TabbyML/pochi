@@ -6,9 +6,11 @@ import type {
 } from "@getpochi/common/vscode-webui-bridge";
 import type { Message, PendingInput, QueuedUserInput } from "@getpochi/livekit";
 import { act, renderHook } from "@testing-library/react";
+import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingInputController } from "../use-chat-submit";
 import {
+  type SteeredBatchState,
   type UseExternalMessageReceiverProps,
   useExternalMessageReceiver,
 } from "../use-external-message-receiver";
@@ -21,10 +23,17 @@ const mocks = vi.hoisted(() => ({
   registeredHandler: null as DeliverFn | null,
   setDeliverExternalMessage: vi.fn((impl: DeliverFn | null) => {
     mocks.registeredHandler = impl;
+    return () => {
+      if (mocks.registeredHandler === impl) {
+        mocks.registeredHandler = null;
+      }
+    };
   }),
   autoApproveGuard: { current: "auto" as "auto" | "stop" | "manual" },
   isExecuting: false,
+  completeToolCalls: [] as unknown[],
   isBatchActive: vi.fn(() => false),
+  whenBatchIdle: vi.fn<() => Promise<void>>(async () => undefined),
   interruptBatch: vi.fn(() => false),
 }));
 
@@ -47,15 +56,20 @@ vi.mock("@/lib/vscode", () => ({
 
 vi.mock("../../lib/chat-state", () => ({
   useAutoApproveGuard: () => mocks.autoApproveGuard,
-  useToolCallLifeCycle: () => ({ isExecuting: mocks.isExecuting }),
+  useToolCallLifeCycle: () => ({
+    isExecuting: mocks.isExecuting,
+    completeToolCalls: mocks.completeToolCalls,
+  }),
   useBatchExecuteManager: () => ({
     interrupt: mocks.interruptBatch,
     isActive: mocks.isBatchActive,
+    whenIdle: mocks.whenBatchIdle,
   }),
 }));
 
 function makePendingInputController(options?: {
   flushResults?: boolean[];
+  queuedInputsLoad?: Promise<void>;
 }): PendingInputController & {
   items: QueuedUserInput[];
   flushMock: ReturnType<typeof vi.fn>;
@@ -63,6 +77,7 @@ function makePendingInputController(options?: {
   let seq = 0;
   const items: QueuedUserInput[] = [];
   const flushResults = [...(options?.flushResults ?? [])];
+  const loadPromise = options?.queuedInputsLoad ?? Promise.resolve();
   const flushMock = vi.fn(() => {
     const allowed = flushResults.length > 0 ? flushResults.shift() : true;
     if (!allowed || items.length === 0) return false;
@@ -72,6 +87,7 @@ function makePendingInputController(options?: {
   return {
     items,
     flushMock,
+    whenQueuedUserInputsLoaded: () => loadPromise,
     get pendingInput(): PendingInput {
       return { userInputs: [...items], notifications: [] };
     },
@@ -105,6 +121,7 @@ function makeProps(overrides: Partial<UseExternalMessageReceiverProps> = {}) {
     isBlockingBusy: false,
     isModelsLoading: false,
     isModelValid: true,
+    isMcpConfigLoading: false,
     taskStatus: "completed",
     pendingApproval: undefined,
     messages: [
@@ -132,7 +149,9 @@ describe("useExternalMessageReceiver", () => {
     mocks.registeredHandler = null;
     mocks.autoApproveGuard.current = "auto";
     mocks.isExecuting = false;
+    mocks.completeToolCalls = [];
     mocks.isBatchActive.mockReturnValue(false);
+    mocks.whenBatchIdle.mockImplementation(async () => undefined);
     mocks.interruptBatch.mockReturnValue(false);
   });
 
@@ -176,21 +195,32 @@ describe("useExternalMessageReceiver", () => {
     },
   );
 
-  it("retries flushing once queued user input storage finishes loading on a reopened tab", async () => {
-    const controller = makePendingInputController({
-      flushResults: [false, true],
+  it("waits for queued input storage to load before queueing and flushes synchronously without racing ChatToolbar idle effect", async () => {
+    let finishStorageLoad!: () => void;
+    const queuedInputsLoad = new Promise<void>((resolve) => {
+      finishStorageLoad = resolve;
     });
+    const controller = makePendingInputController({ queuedInputsLoad });
     const sendPendingInput = vi.fn(
       (opts?: { automatic?: boolean; interrupted?: boolean }) =>
         controller.flushPendingInput(opts),
     );
     const initialProps = makeProps({
-      taskStatus: "failed",
+      taskStatus: "completed",
       pendingInputController: controller,
       sendPendingInput,
     });
+
+    // Simulate ChatToolbar's idle effect running right after useExternalMessageReceiver.
     const { rerender } = renderHook(
-      (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+      (p: UseExternalMessageReceiverProps) => {
+        useExternalMessageReceiver(p);
+        useEffect(() => {
+          if (p.allowSendMessage && p.taskStatus === "completed") {
+            p.sendPendingInput({ automatic: true });
+          }
+        }, [p]);
+      },
       { initialProps },
     );
 
@@ -199,15 +229,15 @@ describe("useExternalMessageReceiver", () => {
       message: "Resume after reload",
     });
 
-    await vi.waitFor(() => expect(sendPendingInput).toHaveBeenCalledTimes(1));
+    // Must not enqueue before persisted queued inputs finish loading.
+    await Promise.resolve();
+    expect(controller.items).toHaveLength(0);
 
     await act(async () => {
+      finishStorageLoad();
       rerender({
         ...initialProps,
-        pendingInput: {
-          userInputs: [...controller.items],
-          notifications: [],
-        },
+        pendingInput: { userInputs: [], notifications: [] },
       });
     });
 
@@ -217,7 +247,30 @@ describe("useExternalMessageReceiver", () => {
       status: "resumed",
       taskId: "spawned-1",
     });
-    expect(sendPendingInput).toHaveBeenCalledTimes(2);
+    expect(sendPendingInput).toHaveBeenCalledWith({ automatic: false });
+    expect(controller.items).toHaveLength(0);
+  });
+
+  it("rejects on unmount while waiting for queued input storage instead of reporting queued", async () => {
+    const queuedInputsLoad = new Promise<void>(() => undefined);
+    const controller = makePendingInputController({ queuedInputsLoad });
+    const props = makeProps({
+      taskStatus: "failed",
+      pendingInputController: controller,
+    });
+    const { unmount } = renderHook(() => useExternalMessageReceiver(props));
+
+    const deliveryAssertion = expect(
+      deliver({
+        taskId: "spawned-1",
+        message: "Closed while loading storage",
+      }),
+    ).rejects.toThrow(/unmounted before delivery completed/);
+
+    await Promise.resolve();
+    unmount();
+    await deliveryAssertion;
+    expect(controller.items).toHaveLength(0);
   });
 
   it("keeps message queued on a freshly spawned task awaiting its initial auto-start", async () => {
@@ -295,6 +348,8 @@ describe("useExternalMessageReceiver", () => {
       expect(initialProps.stopChat).toHaveBeenCalledOnce(),
     );
     expect(mocks.autoApproveGuard.current).toBe("stop");
+    // Message is not enqueued until the stream stops cleanly.
+    expect(initialProps.controller.items).toHaveLength(0);
     expect(initialProps.sendPendingInput).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -318,11 +373,43 @@ describe("useExternalMessageReceiver", () => {
     });
   });
 
-  it("delegates tool-batch steering to batchExecuteManager.interrupt and maps skipped vs boundary", async () => {
+  it("steers a running tool batch and flushes as its own turn with after-interruption framing once running tools settle", async () => {
     mocks.isExecuting = true;
-    mocks.interruptBatch.mockReturnValueOnce(true).mockReturnValueOnce(false);
-    const props = makeProps({ allowSendMessage: false });
-    renderHook(() => useExternalMessageReceiver(props));
+    mocks.interruptBatch.mockReturnValueOnce(true);
+    const steeredBatchRef: { current: SteeredBatchState | undefined } = {
+      current: undefined,
+    };
+    const pendingToolMessages = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "Initial" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-readFile",
+            toolCallId: "tc-1",
+            state: "input-available",
+            input: { path: "a.ts" },
+          },
+          {
+            type: "tool-readFile",
+            toolCallId: "tc-2",
+            state: "input-available",
+            input: { path: "b.ts" },
+          },
+        ],
+      },
+    ] as unknown as Message[];
+    const initialProps = makeProps({
+      allowSendMessage: false,
+      taskStatus: "pending-tool",
+      messages: pendingToolMessages,
+      steeredBatchRef,
+    });
+    const { rerender } = renderHook(
+      (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+      { initialProps },
+    );
 
     const skippedResult = await act(async () =>
       deliver({
@@ -333,6 +420,70 @@ describe("useExternalMessageReceiver", () => {
     );
     expect(skippedResult.status).toBe("interrupted");
     expect(mocks.interruptBatch).toHaveBeenCalledWith("spawned-1", "steered");
+    expect(steeredBatchRef.current).toEqual({ skipped: true });
+    expect(initialProps.sendPendingInput).not.toHaveBeenCalled();
+
+    // Still waiting while tool outputs are not yet written back.
+    mocks.isExecuting = false;
+    await act(async () => {
+      rerender({ ...initialProps, allowSendMessage: true });
+    });
+    expect(initialProps.sendPendingInput).not.toHaveBeenCalled();
+
+    // Once all tool outputs settle, flush explicitly with interrupted: true.
+    const completedToolMessages = [
+      pendingToolMessages[0],
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-readFile",
+            toolCallId: "tc-1",
+            state: "output-available",
+            input: { path: "a.ts" },
+            output: { content: "ok" },
+          },
+          {
+            type: "tool-readFile",
+            toolCallId: "tc-2",
+            state: "output-available",
+            input: { path: "b.ts" },
+            output: { error: "steered" },
+          },
+        ],
+      },
+    ] as unknown as Message[];
+    await act(async () => {
+      rerender({
+        ...initialProps,
+        allowSendMessage: true,
+        messages: completedToolMessages,
+      });
+    });
+
+    expect(steeredBatchRef.current).toBeUndefined();
+    expect(initialProps.sendPendingInput).toHaveBeenCalledWith({
+      automatic: false,
+      interrupted: true,
+    });
+  });
+
+  it("maps boundary batch interrupt to status queued and flushes as its own un-interrupted turn, while respecting user abort", async () => {
+    mocks.isExecuting = true;
+    mocks.interruptBatch.mockReturnValue(false);
+    const steeredBatchRef: { current: SteeredBatchState | undefined } = {
+      current: undefined,
+    };
+    const initialProps = makeProps({
+      allowSendMessage: false,
+      taskStatus: "pending-tool",
+      steeredBatchRef,
+    });
+    const { rerender } = renderHook(
+      (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+      { initialProps },
+    );
 
     const boundaryResult = await act(async () =>
       deliver({
@@ -342,17 +493,107 @@ describe("useExternalMessageReceiver", () => {
       }),
     );
     expect(boundaryResult.status).toBe("queued");
+    expect(steeredBatchRef.current).toEqual({ skipped: false });
 
-    const queuedResult = await act(async () =>
+    // User clicks Stop before the running tool settles -> must not auto-flush.
+    mocks.autoApproveGuard.current = "stop";
+    mocks.isExecuting = false;
+    await act(async () => {
+      rerender({ ...initialProps, allowSendMessage: true });
+    });
+    expect(steeredBatchRef.current).toBeUndefined();
+    expect(initialProps.sendPendingInput).not.toHaveBeenCalled();
+  });
+
+  it("restores autoApproveGuard when steering stop transitions into a running batch or times out", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.autoApproveGuard.current = "auto";
+      const initialProps = makeProps({
+        isLoading: true,
+        allowSendMessage: false,
+      });
+      const { rerender } = renderHook(
+        (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+        { initialProps },
+      );
+
+      // Case 1: stop wait times out -> restores autoApproveGuard and leaves nothing queued.
+      const timedOutAssertion = expect(
+        deliver({
+          taskId: "spawned-1",
+          message: "Steer that times out",
+          interrupt: true,
+          timeoutMs: 50,
+        }),
+      ).rejects.toThrow(/Timed out waiting for target task/);
+
+      await vi.advanceTimersByTimeAsync(100);
+      await timedOutAssertion;
+      expect(mocks.autoApproveGuard.current).toBe("auto");
+      expect(initialProps.controller.items).toHaveLength(0);
+
+      // Case 2: batch starts during stop wait -> restores autoApproveGuard to "auto" and steers batch.
+      mocks.interruptBatch.mockReturnValueOnce(true);
+      const steeredBatchRef: { current: SteeredBatchState | undefined } = {
+        current: undefined,
+      };
+      rerender({ ...initialProps, steeredBatchRef });
+
+      const batchSteerPromise = deliver({
+        taskId: "spawned-1",
+        message: "Batch started mid-stop",
+        interrupt: true,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.autoApproveGuard.current).toBe("stop");
+
+      mocks.isExecuting = true;
+      await act(async () => {
+        rerender({
+          ...initialProps,
+          isLoading: false,
+          allowSendMessage: false,
+          steeredBatchRef,
+        });
+      });
+
+      const result = await batchSteerPromise;
+      expect(result.status).toBe("interrupted");
+      expect(mocks.autoApproveGuard.current).toBe("auto");
+      expect(steeredBatchRef.current).toEqual({ skipped: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes immediately on interrupt when an auto-approved tool call has not started yet", async () => {
+    const props = makeProps({
+      isLoading: false,
+      isAboutToExecuteWithAutoApprove: true,
+      allowSendMessage: false,
+      taskStatus: "pending-tool",
+    });
+    renderHook(() => useExternalMessageReceiver(props));
+
+    const result = await act(async () =>
       deliver({
         taskId: "spawned-1",
-        message: "Wait politely",
-        interrupt: false,
+        message: "Cancel auto-approved tool before it runs",
+        interrupt: true,
       }),
     );
-    expect(queuedResult.status).toBe("queued");
-    expect(mocks.interruptBatch).toHaveBeenCalledTimes(2);
+
+    expect(result).toEqual({
+      success: true,
+      status: "interrupted",
+      taskId: "spawned-1",
+    });
     expect(props.stopChat).not.toHaveBeenCalled();
+    expect(props.sendPendingInput).toHaveBeenCalledWith({
+      automatic: false,
+      interrupted: true,
+    });
   });
 
   it("never auto-approves manual tool approval when interrupt is false, and cancels/flushes when interrupt is true", async () => {
@@ -413,6 +654,50 @@ describe("useExternalMessageReceiver", () => {
     expect(props.sendPendingInput).toHaveBeenCalledWith({ automatic: false });
   });
 
+  it("retracts and rejects instead of returning false success when flush fails on a non-running task, and returns queued when chat is synchronously busy", async () => {
+    const idleController = makePendingInputController({
+      flushResults: [false],
+    });
+    const idleProps = makeProps({
+      taskStatus: "failed",
+      pendingInputController: idleController,
+      sendPendingInput: vi.fn((opts) => idleController.flushPendingInput(opts)),
+    });
+    const { rerender } = renderHook(
+      (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
+      { initialProps: idleProps },
+    );
+
+    await expect(
+      deliver({
+        taskId: "spawned-1",
+        message: "Should not strand on failed task",
+      }),
+    ).rejects.toThrow(/Failed to deliver message/);
+    expect(idleController.items).toHaveLength(0);
+
+    const busyController = makePendingInputController({
+      flushResults: [false],
+    });
+    rerender(
+      makeProps({
+        taskStatus: "completed",
+        isLoading: false,
+        isChatBusy: () => true,
+        pendingInputController: busyController,
+        sendPendingInput: vi.fn((opts) =>
+          busyController.flushPendingInput(opts),
+        ),
+      }),
+    );
+    const queuedResult = await deliver({
+      taskId: "spawned-1",
+      message: "Ride synchronous in-flight turn",
+    });
+    expect(queuedResult.status).toBe("queued");
+    expect(busyController.items).toHaveLength(1);
+  });
+
   it("queues without interrupting when a blocking operation (e.g. compaction) is running", async () => {
     const props = makeProps({ isBlockingBusy: true, allowSendMessage: false });
     renderHook(() => useExternalMessageReceiver(props));
@@ -430,9 +715,10 @@ describe("useExternalMessageReceiver", () => {
     expect(props.sendPendingInput).not.toHaveBeenCalled();
   });
 
-  it("waits for model loading and rejects when no valid model is available", async () => {
+  it("waits for model and MCP config loading and rejects when no valid model is available", async () => {
     const initialProps = makeProps({
       isModelsLoading: true,
+      isMcpConfigLoading: true,
       isModelValid: false,
       allowSendMessage: false,
     });
@@ -450,10 +736,21 @@ describe("useExternalMessageReceiver", () => {
       'Target task "spawned-1" has no available model selected.',
     );
 
+    // Still waiting while MCP config override is loading.
     await act(async () => {
       rerender({
         ...initialProps,
         isModelsLoading: false,
+        isMcpConfigLoading: true,
+        isModelValid: false,
+      });
+    });
+
+    await act(async () => {
+      rerender({
+        ...initialProps,
+        isModelsLoading: false,
+        isMcpConfigLoading: false,
         isModelValid: false,
       });
     });
@@ -513,8 +810,7 @@ describe("useExternalMessageReceiver", () => {
     });
 
     await vi.waitFor(() => expect(stopChat).toHaveBeenCalledOnce());
-    // Second delivery must not enqueue until first completes.
-    expect(initialProps.controller.items).toHaveLength(1);
+    expect(initialProps.controller.items).toHaveLength(0);
 
     finishFirstStop();
     await act(async () => {
@@ -530,7 +826,6 @@ describe("useExternalMessageReceiver", () => {
     expect(firstResult.status).toBe("interrupted");
     expect(secondResult.status).toBe("resumed");
 
-    // Verify unmount rejects an in-flight waiter promptly.
     const pendingStop = makeProps({
       isLoading: true,
       allowSendMessage: false,
@@ -564,7 +859,6 @@ describe("useExternalMessageReceiver", () => {
       message: "Also check edge cases.",
     });
 
-    // Must not enqueue or flush before the seed prompt is committed.
     expect(initialProps.controller.items).toHaveLength(0);
     expect(initialProps.sendPendingInput).not.toHaveBeenCalled();
 
@@ -624,13 +918,10 @@ describe("useExternalMessageReceiver", () => {
     ).rejects.toThrow(/unmounted before delivery completed/);
 
     await vi.waitFor(() => expect(stopChat).toHaveBeenCalledOnce());
-    expect(props.controller.items).toHaveLength(1);
-
     unmount();
     finishFirstStop?.();
 
     await Promise.all([firstAssertion, secondAssertion]);
-    // First message was retracted on unmount; second was never enqueued.
     expect(props.controller.items).toHaveLength(0);
   });
 
@@ -689,32 +980,6 @@ describe("useExternalMessageReceiver", () => {
     }
   });
 
-  it("retracts unconsumed queued input when steering stop wait times out", async () => {
-    vi.useFakeTimers();
-    try {
-      const props = makeProps({
-        isLoading: true,
-        allowSendMessage: false,
-      });
-      renderHook(() => useExternalMessageReceiver(props));
-
-      const timedOutAssertion = expect(
-        deliver({
-          taskId: "spawned-1",
-          message: "Steer that times out",
-          interrupt: true,
-          timeoutMs: 50,
-        }),
-      ).rejects.toThrow(/Timed out waiting for target task/);
-
-      await vi.advanceTimersByTimeAsync(100);
-      await timedOutAssertion;
-      expect(props.controller.items).toHaveLength(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("steers a synchronously active batch during the approval-to-execution transition instead of flushing", async () => {
     mocks.isExecuting = false;
     mocks.isBatchActive.mockReturnValue(true);
@@ -735,11 +1000,13 @@ describe("useExternalMessageReceiver", () => {
     });
     renderHook(() => useExternalMessageReceiver(props));
 
-    const result = await deliver({
-      taskId: "spawned-1",
-      message: "Skip the remaining commands.",
-      interrupt: true,
-    });
+    const result = await act(async () =>
+      deliver({
+        taskId: "spawned-1",
+        message: "Skip the remaining commands.",
+        interrupt: true,
+      }),
+    );
 
     expect(result).toEqual({
       success: true,
@@ -752,106 +1019,61 @@ describe("useExternalMessageReceiver", () => {
     expect(composerDraft).toBe("Keep this unsent draft intact.");
   });
 
-  it("cancels pending unapproved command on interrupt without running it or touching composer draft", async () => {
-    const commandExecuted = vi.fn();
-    const cancelledToolResults: Array<{ toolCallId: string; reason: string }> =
-      [];
-    const composerDraft = "Review auth checks after tests.";
-    const controller = makePendingInputController();
-    const sendPendingInput = vi.fn(
-      (opts?: { automatic?: boolean; interrupted?: boolean }) => {
-        if (opts?.interrupted) {
-          cancelledToolResults.push({
-            toolCallId: "cmd-pending",
-            reason: "steered",
-          });
-        }
-        return controller.flushPendingInput(opts);
-      },
-    );
+  it("wakes and flushes a steered batch when batchExecuteManager becomes idle after tool outputs already settled", async () => {
+    let finishBatchIdle!: () => void;
+    const idlePromise = new Promise<void>((resolve) => {
+      finishBatchIdle = resolve;
+    });
+    mocks.isExecuting = false;
+    mocks.isBatchActive.mockReturnValue(true);
+    mocks.whenBatchIdle.mockReturnValue(idlePromise);
+    mocks.interruptBatch.mockReturnValue(true);
+
+    const steeredBatchRef: { current: SteeredBatchState | undefined } = {
+      current: undefined,
+    };
     const props = makeProps({
-      pendingInputController: controller,
-      sendPendingInput,
-      pendingApproval: {
-        name: "executeCommand",
-        tool: {
-          type: "tool-executeCommand",
-          toolCallId: "cmd-pending",
-          state: "input-available",
-          input: { command: "rm -rf build" },
-        },
-      } as unknown as PendingApproval,
+      allowSendMessage: false,
+      taskStatus: "pending-tool",
+      steeredBatchRef,
     });
     renderHook(() => useExternalMessageReceiver(props));
 
-    const queued = await deliver({
-      taskId: "spawned-1",
-      message: "Hold off until I confirm.",
-      interrupt: false,
-    });
-    expect(queued.status).toBe("queued");
-    expect(commandExecuted).not.toHaveBeenCalled();
-    expect(cancelledToolResults).toHaveLength(0);
-    expect(composerDraft).toBe("Review auth checks after tests.");
-
-    const interrupted = await deliver({
-      taskId: "spawned-1",
-      message: "Skip building and inspect package.json instead.",
-      interrupt: true,
-    });
-    expect(interrupted.status).toBe("interrupted");
-    expect(commandExecuted).not.toHaveBeenCalled();
-    expect(cancelledToolResults).toEqual([
-      { toolCallId: "cmd-pending", reason: "steered" },
-    ]);
-    expect(composerDraft).toBe("Review auth checks after tests.");
-  });
-
-  it("rejects instead of reporting resumed if the user removes the queued message before storage loads", async () => {
-    const controller = makePendingInputController({ flushResults: [false] });
-    const initialProps = makeProps({
-      pendingInputController: controller,
-      pendingInput: controller.pendingInput,
-      sendPendingInput: vi.fn((opts) => controller.flushPendingInput(opts)),
-    });
-    const { rerender } = renderHook(
-      (p: UseExternalMessageReceiverProps) => useExternalMessageReceiver(p),
-      { initialProps },
-    );
-
-    const deliveryAssertion = expect(
+    const result = await act(async () =>
       deliver({
         taskId: "spawned-1",
-        message: "User will delete me",
+        message: "Steer while batch active map still draining",
+        interrupt: true,
       }),
-    ).rejects.toThrow(/removed before delivery/);
+    );
+    expect(result.status).toBe("interrupted");
+    expect(props.sendPendingInput).not.toHaveBeenCalled();
 
-    await vi.waitFor(() => expect(controller.items).toHaveLength(1));
-    const queuedId = controller.items[0]?.id ?? "";
-    expect(queuedId).not.toBe("");
-
+    // Flip non-reactive isActive(taskId) to false and resolve whenIdle without changing React props.
+    mocks.isBatchActive.mockReturnValue(false);
     await act(async () => {
-      controller.removeUserInput(queuedId);
-      rerender({
-        ...initialProps,
-        pendingInput: controller.pendingInput,
-      });
+      finishBatchIdle();
+      await idlePromise;
     });
 
-    await deliveryAssertion;
+    expect(steeredBatchRef.current).toBeUndefined();
+    expect(props.sendPendingInput).toHaveBeenCalledWith({
+      automatic: false,
+      interrupted: true,
+    });
   });
 
-  it("does not spin when history hydrates while queued storage is still loading, and still detects removal afterward", async () => {
-    const controller = makePendingInputController({
-      flushResults: [false, false],
-    });
+  it("restores autoApproveGuard when stopChat wait ends with a concurrent turn already streaming", async () => {
+    const controller = makePendingInputController({ flushResults: [false] });
     const sendPendingInput = vi.fn((opts) =>
       controller.flushPendingInput(opts),
     );
+    let busy = false;
     const initialProps = makeProps({
-      messages: [],
+      isLoading: true,
+      isChatBusy: () => busy,
+      allowSendMessage: false,
       pendingInputController: controller,
-      pendingInput: controller.pendingInput,
       sendPendingInput,
     });
     const { rerender } = renderHook(
@@ -859,77 +1081,28 @@ describe("useExternalMessageReceiver", () => {
       { initialProps },
     );
 
-    const deliveryAssertion = expect(
-      deliver({
-        taskId: "spawned-1",
-        message: "Follow-up during hydration",
-      }),
-    ).rejects.toThrow(/removed before delivery/);
+    const deliveryPromise = deliver({
+      taskId: "spawned-1",
+      message: "Steer interrupted by concurrent notification turn",
+      interrupt: true,
+    });
+    await vi.waitFor(() =>
+      expect(initialProps.stopChat).toHaveBeenCalledOnce(),
+    );
+    expect(mocks.autoApproveGuard.current).toBe("stop");
 
-    await vi.waitFor(() => expect(sendPendingInput).toHaveBeenCalledTimes(1));
-
-    const hydratedMessages = [
-      { id: "m1", role: "user", parts: [{ type: "text", text: "Hi" }] },
-      { id: "m2", role: "assistant", parts: [{ type: "text", text: "Hello" }] },
-    ] as Message[];
+    busy = true;
     await act(async () => {
       rerender({
         ...initialProps,
-        messages: hydratedMessages,
-        pendingInput: controller.pendingInput,
+        isLoading: false,
+        allowSendMessage: true,
+        taskStatus: "completed",
       });
     });
 
-    // Must retry once for the hydration update, never spin in a microtask loop.
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
-    expect(sendPendingInput).toHaveBeenCalledTimes(2);
-
-    const queuedId = controller.items[0]?.id ?? "";
-    await act(async () => {
-      controller.removeUserInput(queuedId);
-      rerender({
-        ...initialProps,
-        messages: hydratedMessages,
-        pendingInput: controller.pendingInput,
-      });
-    });
-
-    await deliveryAssertion;
-  });
-
-  it("rejects with timeout instead of reporting queued when user removes the entry during a stop wait", async () => {
-    vi.useFakeTimers();
-    try {
-      const controller = makePendingInputController();
-      const props = makeProps({
-        isLoading: true,
-        allowSendMessage: false,
-        pendingInputController: controller,
-        pendingInput: controller.pendingInput,
-      });
-      renderHook(() => useExternalMessageReceiver(props));
-
-      const timedOutAssertion = expect(
-        deliver({
-          taskId: "spawned-1",
-          message: "Steer removed by user",
-          interrupt: true,
-          timeoutMs: 50,
-        }),
-      ).rejects.toThrow(/Timed out waiting for target task/);
-
-      // Flush the delivery queue microtask under fake timers (avoid vi.waitFor polling).
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(controller.items).toHaveLength(1);
-      const queuedId = controller.items[0]?.id ?? "";
-      controller.removeUserInput(queuedId);
-
-      await vi.advanceTimersByTimeAsync(100);
-      await timedOutAssertion;
-      expect(controller.items).toHaveLength(0);
-    } finally {
-      vi.useRealTimers();
-    }
+    const result = await deliveryPromise;
+    expect(result.status).toBe("queued");
+    expect(mocks.autoApproveGuard.current).toBe("auto");
   });
 });

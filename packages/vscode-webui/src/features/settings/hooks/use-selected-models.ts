@@ -1,7 +1,7 @@
 import { useModelAccess } from "@/lib/hooks/use-model-access";
 import { useModelList } from "@/lib/hooks/use-model-list";
 import type { DisplayModel } from "@getpochi/common/vscode-webui-bridge";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pick } from "remeda";
 import { useSettingsStore } from "../store";
@@ -34,6 +34,24 @@ const useModelSelectionState = (isSubtask: boolean) => {
     selectedModel: settings.selectedModel,
   };
 };
+
+function useSettingsHydrated() {
+  const persistApi = useSettingsStore.persist;
+  const [hydrated, setHydrated] = useState(
+    () => persistApi?.hasHydrated?.() ?? true,
+  );
+  useEffect(() => {
+    if (!persistApi) return;
+    if (persistApi.hasHydrated()) {
+      setHydrated(true);
+      return;
+    }
+    return persistApi.onFinishHydration(() => {
+      setHydrated(true);
+    });
+  }, [persistApi]);
+  return hydrated;
+}
 
 export function useSelectedModels(options?: UseSelectedModelsOptions) {
   const { t } = useTranslation();
@@ -113,33 +131,53 @@ export function useSelectedModels(options?: UseSelectedModelsOptions) {
     await Promise.all([reloadModelList?.(), reloadAccess()]);
   }, [reloadModelList, reloadAccess]);
 
-  // Effect to set an initial model if none is selected and models are loaded.
-  useEffect(() => {
-    if (!isLoading && !selectedModelFromStore && models?.length) {
-      const initialModel = models.find(
-        (model) =>
-          model.type !== "vendor" ||
-          model.vendorId !== "pochi" ||
-          model.options.label !== "super" ||
-          (superModels && !isAccessLoading && !isAccessError),
-      );
-      if (initialModel) {
-        updateSelectedModel(pick(initialModel, ["id", "name"]));
-      }
+  const isSettingsHydrated = useSettingsHydrated();
+
+  const initialModel = useMemo(() => {
+    if (
+      isLoading ||
+      !isSettingsHydrated ||
+      selectedModelFromStore ||
+      !models?.length
+    ) {
+      return undefined;
     }
+    return models.find(
+      (model) =>
+        model.type !== "vendor" ||
+        model.vendorId !== "pochi" ||
+        model.options.label !== "super" ||
+        (superModels && !isAccessLoading && !isAccessError),
+    );
   }, [
     isLoading,
+    isSettingsHydrated,
+    selectedModelFromStore,
+    models,
+    superModels,
     isAccessLoading,
     isAccessError,
-    models,
-    selectedModelFromStore,
-    updateSelectedModel,
-    superModels,
   ]);
+
+  // Effect to set an initial model if none is selected and models are loaded.
+  useEffect(() => {
+    if (initialModel) {
+      updateSelectedModel(pick(initialModel, ["id", "name"]));
+    }
+  }, [initialModel, updateSelectedModel]);
+
+  const isSelectingInitialModel =
+    !isSettingsHydrated ||
+    (!selectedModel &&
+      !selectedModelFromStore &&
+      !!models?.length &&
+      (isAccessLoading || !!initialModel));
 
   return {
     isLoading,
     isFetching,
+    isSettingsHydrated,
+    isSelectingInitialModel,
     reload,
     models,
     groupedModels,

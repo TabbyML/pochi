@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { executeCommandWithPty } from "@/integrations/terminal/execute-command-with-pty";
@@ -1033,9 +1034,6 @@ export class VSCodeHostImpl implements VSCodeHostApi, vscode.Disposable {
     const isPochiLayoutEnabled =
       !!this.pochiConfiguration.advancedSettings.value.pochiLayout?.enabled;
     await openTaskWithOwnership(params, {
-      isExistingUnownedTask: (taskId) =>
-        PochiWebviewPanel.hasPanel(taskId) &&
-        !this.taskStateStore.getSpawnedBy(taskId),
       setSpawnedBy: (taskId, metadata) =>
         this.taskStateStore.setSpawnedBy(taskId, metadata),
       clearSpawnedBy: (taskId, expected) =>
@@ -1061,11 +1059,16 @@ export class VSCodeHostImpl implements VSCodeHostApi, vscode.Disposable {
       return await routeSendMessageToTask(params, {
         getSpawnedBy: (taskId) => this.taskStateStore.getSpawnedBy(taskId),
         hasPanel: (taskId) => PochiWebviewPanel.hasPanel(taskId),
-        reopenPanel: (taskId, cwd) =>
-          PochiTaskEditorProvider.openTaskEditor(
+        reopenPanel: async (taskId, cwd) => {
+          const stat = await fs.stat(cwd).catch(() => undefined);
+          if (!stat?.isDirectory()) {
+            throw new Error(`Working directory "${cwd}" no longer exists.`);
+          }
+          await PochiTaskEditorProvider.openTaskEditor(
             { type: "open-task", uid: taskId, cwd },
             { preview: false, background: true },
-          ),
+          );
+        },
         deliverToPanel: (taskId, deliverParams, timeoutMs) =>
           PochiWebviewPanel.deliverExternalMessage(
             taskId,

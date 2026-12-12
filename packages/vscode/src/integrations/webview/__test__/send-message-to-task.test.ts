@@ -9,6 +9,7 @@ import sinon from "sinon";
 import {
   type SendMessageToTaskDeps,
   bindPanelOwnershipHostApi,
+  createPanelWaiterRegistry,
   deliverExternalMessageToPanel,
   openTaskWithOwnership,
   routeSendMessageToTask,
@@ -371,6 +372,28 @@ describe("routeSendMessageToTask", () => {
     );
     assert.strictEqual(deps.deliverToPanel.called, false);
   });
+
+  it("wraps synchronous reopenPanel throws and clears reopeningPanels", async () => {
+    const reopeningPanels = new Map<string, Promise<void>>();
+    const deps = createDeps({
+      reopeningPanels,
+      hasPanel: sinon.stub().returns(false),
+      reopenPanel: sinon.stub().throws(new Error("cwd missing")),
+    });
+
+    await assert.rejects(
+      routeSendMessageToTask(
+        {
+          targetTaskId: "child-1",
+          senderTaskId: "parent-1",
+          message: "Reopen deleted worktree",
+        },
+        deps,
+      ),
+      /Failed to reopen target task "child-1": cwd missing/,
+    );
+    assert.strictEqual(reopeningPanels.size, 0);
+  });
 });
 
 describe("openTaskWithOwnership", () => {
@@ -452,30 +475,6 @@ describe("openTaskWithOwnership", () => {
     );
 
     assert.strictEqual(clearSpawnedBy.called, false);
-  });
-
-  it("rejects claiming an already-open unowned task panel", async () => {
-    const setSpawnedBy = sinon.stub().resolves(true);
-    const openEditor = sinon.stub().resolves();
-    await assert.rejects(
-      openTaskWithOwnership(
-        {
-          type: "new-task",
-          uid: "ordinary-open",
-          cwd: "/repo",
-          spawnedByTaskId: "parent-1",
-        },
-        {
-          isExistingUnownedTask: () => true,
-          setSpawnedBy,
-          clearSpawnedBy: sinon.stub().resolves(),
-          openEditor,
-        },
-      ),
-      /already exists without parent ownership/,
-    );
-    assert.strictEqual(setSpawnedBy.called, false);
-    assert.strictEqual(openEditor.called, false);
   });
 });
 
@@ -598,5 +597,29 @@ describe("deliverExternalMessageToPanel", () => {
       /Timed out delivering message/,
     );
     assert.strictEqual(deliverStub.called, false);
+  });
+});
+
+describe("createPanelWaiterRegistry", () => {
+  it("fails fast when reject ran before waitFor, and resets on clearError or resolve", async () => {
+    const registry = createPanelWaiterRegistry<{ id: string }>();
+    const uid = "failed-reopen-panel";
+    registry.reject(uid, new Error("setupWebview boom"));
+
+    await assert.rejects(
+      registry.waitFor(uid, () => undefined, 5_000),
+      /setupWebview boom/,
+    );
+    // Concurrent callers in a deduplicated reopen also fail fast.
+    await assert.rejects(
+      registry.waitFor(uid, () => undefined, 5_000),
+      /setupWebview boom/,
+    );
+
+    // Next retry clears the cached error and resolves when the panel opens.
+    registry.clearError(uid);
+    const pending = registry.waitFor(uid, () => undefined, 5_000);
+    registry.resolve(uid, { id: uid });
+    assert.deepStrictEqual(await pending, { id: uid });
   });
 });

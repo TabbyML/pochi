@@ -345,14 +345,6 @@ describe("TaskDataStore spawnedBy ownership metadata", () => {
     );
     assert.deepStrictEqual(store.getSpawnedBy("child-1"), original);
 
-    // Existing ordinary task with persisted state cannot be adopted.
-    await store.setPinned({ "ordinary-1": true });
-    await assert.rejects(
-      store.setSpawnedBy("ordinary-1", original),
-      /already exists without parent ownership/,
-    );
-    assert.strictEqual(store.getSpawnedBy("ordinary-1"), undefined);
-
     // Mismatched expected metadata does not clear the owner.
     await store.clearSpawnedBy("child-1", {
       parentTaskId: "parent-2",

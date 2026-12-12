@@ -22,7 +22,10 @@ import { PochiConfiguration } from "../configuration";
 import { WorktreeManager } from "../git/worktree";
 import { getViewColumnForPochiPanel } from "../layout";
 import { WebviewBase } from "./base";
-import { deliverExternalMessageToPanel } from "./send-message-to-task";
+import {
+  createPanelWaiterRegistry,
+  deliverExternalMessageToPanel,
+} from "./send-message-to-task";
 import { VSCodeHostImpl } from "./vscode-host-impl";
 
 const logger = getLogger("PochiWebviewPanel");
@@ -48,12 +51,10 @@ export class PochiWebviewPanel
 {
   // Map of active panels, key is the task UID
   private static panels = new Map<string, PochiWebviewPanel>();
-  private static panelWaiters = new Map<
-    string,
-    Set<(panel: PochiWebviewPanel) => void>
-  >();
+  private static panelWaiters = createPanelWaiterRegistry<PochiWebviewPanel>();
   private readonly panel: vscode.WebviewPanel;
   private readonly taskUid: string;
+  private disposing = false;
 
   constructor(
     panel: vscode.WebviewPanel,
@@ -71,13 +72,7 @@ export class PochiWebviewPanel
 
     // Push to static map and wake any waiters awaiting this panel
     PochiWebviewPanel.panels.set(info.uid, this);
-    const waiters = PochiWebviewPanel.panelWaiters.get(info.uid);
-    if (waiters) {
-      PochiWebviewPanel.panelWaiters.delete(info.uid);
-      for (const resolve of waiters) {
-        resolve(this);
-      }
-    }
+    PochiWebviewPanel.panelWaiters.resolve(info.uid, this);
 
     // Set webview options
     this.panel.webview.options = {
@@ -146,45 +141,23 @@ export class PochiWebviewPanel
     return PochiWebviewPanel.panels.has(uid);
   }
 
+  static clearRecentOpenError(uid: string): void {
+    PochiWebviewPanel.panelWaiters.clearError(uid);
+  }
+
+  static rejectPanelWaiters(uid: string, error: Error): void {
+    PochiWebviewPanel.panelWaiters.reject(uid, error);
+  }
+
   static waitForPanel(
     uid: string,
     timeoutMs = 15_000,
   ): Promise<PochiWebviewPanel> {
-    const existing = PochiWebviewPanel.panels.get(uid);
-    if (existing) {
-      return Promise.resolve(existing);
-    }
-    if (timeoutMs <= 0) {
-      return Promise.reject(
-        new Error(
-          `Timed out waiting for target task panel "${uid}" to open (${timeoutMs}ms).`,
-        ),
-      );
-    }
-    return new Promise<PochiWebviewPanel>((resolve, reject) => {
-      let waiters = PochiWebviewPanel.panelWaiters.get(uid);
-      if (!waiters) {
-        waiters = new Set();
-        PochiWebviewPanel.panelWaiters.set(uid, waiters);
-      }
-      const onReady = (panel: PochiWebviewPanel) => {
-        clearTimeout(timer);
-        resolve(panel);
-      };
-      const timer = setTimeout(() => {
-        const current = PochiWebviewPanel.panelWaiters.get(uid);
-        current?.delete(onReady);
-        if (current?.size === 0) {
-          PochiWebviewPanel.panelWaiters.delete(uid);
-        }
-        reject(
-          new Error(
-            `Timed out waiting for target task panel "${uid}" to open (${timeoutMs}ms).`,
-          ),
-        );
-      }, timeoutMs);
-      waiters.add(onReady);
-    });
+    return PochiWebviewPanel.panelWaiters.waitFor(
+      uid,
+      () => PochiWebviewPanel.panels.get(uid),
+      timeoutMs,
+    );
   }
 
   static deliverExternalMessage(
@@ -223,20 +196,20 @@ export class PochiWebviewPanel
   }
 
   dispose(): void {
+    if (this.disposing) return;
+    this.disposing = true;
+    // Remove from static map before notifying dispose listeners so re-entrant
+    // lookups cannot observe a disposed panel.
+    if (PochiWebviewPanel.panels.get(this.taskUid) === this) {
+      PochiWebviewPanel.panels.delete(this.taskUid);
+      this.vscodeHost.deleteFileStateCache(this.taskUid);
+      // When the webview panel is disposed (e.g. task is closed),
+      // we must also close any open editor tabs (pochi:// scheme) associated with this task.
+      PochiFileSystemProvider.closePochiTabs(this.taskUid);
+      this.browserSessionStore.unregisterSubtaskBrowserSessions(this.taskUid);
+    }
     super.dispose();
     this.panel.dispose();
-    // Remove from static map when disposed
-    for (const [uid, panel] of PochiWebviewPanel.panels) {
-      if (panel === this) {
-        PochiWebviewPanel.panels.delete(uid);
-        this.vscodeHost.deleteFileStateCache(uid);
-        // When the webview panel is disposed (e.g. task is closed),
-        // we must also close any open editor tabs (pochi:// scheme) associated with this task.
-        PochiFileSystemProvider.closePochiTabs(uid);
-        this.browserSessionStore.unregisterSubtaskBrowserSessions(uid);
-        break;
-      }
-    }
   }
 }
 
@@ -330,6 +303,7 @@ export class PochiTaskEditorProvider
       };
       const uri = PochiTaskEditorProvider.createTaskUri(taskInfo);
       PochiTaskEditorProvider.taskInfo.set(uri.toString(), taskInfo);
+      PochiWebviewPanel.clearRecentOpenError(uid);
       await openTaskInColumn(uri, options);
     } catch (error) {
       const errorMessage = toErrorMessage(error);
@@ -403,8 +377,8 @@ export class PochiTaskEditorProvider
     webviewPanel: vscode.WebviewPanel,
     _token: vscode.CancellationToken,
   ): Promise<void> {
+    const uri = PochiTaskEditorProvider.parseTaskUri(document.uri);
     try {
-      const uri = PochiTaskEditorProvider.parseTaskUri(document.uri);
       if (!uri) {
         throw new Error(
           `Failed to open Pochi task: invalid parameters for ${document.uri.toString()}`,
@@ -422,6 +396,12 @@ export class PochiTaskEditorProvider
       }
     } catch (error) {
       const errorMessage = toErrorMessage(error);
+      if (uri?.uid) {
+        PochiWebviewPanel.rejectPanelWaiters(
+          uri.uid,
+          error instanceof Error ? error : new Error(errorMessage),
+        );
+      }
       vscode.window.showErrorMessage(
         `Failed to open Pochi task: ${errorMessage}`,
       );

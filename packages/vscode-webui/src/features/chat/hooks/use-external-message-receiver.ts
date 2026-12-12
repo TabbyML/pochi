@@ -7,7 +7,10 @@ import type {
   SendMessageToTaskResult,
 } from "@getpochi/common/vscode-webui-bridge";
 import type { Message, PendingInput, Task } from "@getpochi/livekit";
-import { useEffect, useRef } from "react";
+import { isUserInputToolPart } from "@getpochi/tools";
+import { isStaticToolUIPart } from "ai";
+import type React from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   useAutoApproveGuard,
   useBatchExecuteManager,
@@ -18,22 +21,33 @@ import type { PendingInputController } from "./use-chat-submit";
 const logger = getLogger("UseExternalMessageReceiver");
 const DefaultDeliveryTimeoutMs = 15_000;
 
+export type SteeredBatchState = {
+  skipped: boolean;
+};
+
 export interface UseExternalMessageReceiverProps {
   taskId: string;
   isSubTask: boolean;
   isLoading: boolean;
+  /** Synchronous check for an in-flight AI SDK request (avoids React render lag). */
+  isChatBusy?: () => boolean;
   isAboutToExecuteWithAutoApprove: boolean;
   allowSendMessage: boolean;
   isBlockingBusy: boolean;
   /** True while a newly opened task is still waiting to commit its initial seed prompt. */
   isSeedInitializing?: boolean;
+  /** True while model list, settings hydration, initial model selection, or task model restore are settling. */
   isModelsLoading: boolean;
   isModelValid: boolean;
+  /** True while per-task MCP config override is still loading on a reopened task. */
+  isMcpConfigLoading?: boolean;
   taskStatus: Task["status"] | undefined;
   pendingApproval: PendingApproval | undefined;
   messages: Message[];
   pendingInput: PendingInput;
   pendingInputController: PendingInputController;
+  /** Shared with `sendAutomaticallyWhen` so a steered tool batch flushes as its own turn. */
+  steeredBatchRef?: React.RefObject<SteeredBatchState | undefined>;
   stopChat: () => Promise<void>;
   sendPendingInput: (options?: {
     automatic?: boolean;
@@ -47,6 +61,17 @@ type Waiter = {
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 };
+
+function hasPendingExecutableToolCalls(messages: Message[]): boolean {
+  const lastMessage = messages.at(-1);
+  if (lastMessage?.role !== "assistant") return false;
+  return lastMessage.parts.some(
+    (part) =>
+      isStaticToolUIPart(part) &&
+      part.state === "input-available" &&
+      !isUserInputToolPart(part),
+  );
+}
 
 /**
  * Registers the `WebviewHostApi.deliverExternalMessage` handler for a top-level
@@ -62,27 +87,36 @@ export function useExternalMessageReceiver({
   taskId,
   isSubTask,
   isLoading,
+  isChatBusy,
   isAboutToExecuteWithAutoApprove,
   allowSendMessage,
   isBlockingBusy,
   isSeedInitializing = false,
   isModelsLoading,
   isModelValid,
+  isMcpConfigLoading = false,
   taskStatus,
   pendingApproval,
   messages,
   pendingInput,
   pendingInputController,
+  steeredBatchRef,
   stopChat,
   sendPendingInput,
 }: UseExternalMessageReceiverProps) {
   const autoApproveGuard = useAutoApproveGuard();
-  const { isExecuting } = useToolCallLifeCycle();
+  const { isExecuting, completeToolCalls } = useToolCallLifeCycle();
   const batchExecuteManager = useBatchExecuteManager();
+  const fallbackSteeredBatchRef = useRef<SteeredBatchState | undefined>(
+    undefined,
+  );
+  const activeSteeredBatchRef = steeredBatchRef ?? fallbackSteeredBatchRef;
+  const [batchSettledTick, setBatchSettledTick] = useState(0);
 
   const latest = useLatest({
     taskId,
     isLoading,
+    isChatBusy,
     isExecuting,
     isAboutToExecuteWithAutoApprove,
     allowSendMessage,
@@ -90,6 +124,7 @@ export function useExternalMessageReceiver({
     isSeedInitializing,
     isModelsLoading,
     isModelValid,
+    isMcpConfigLoading,
     taskStatus,
     pendingApproval,
     messages,
@@ -99,6 +134,7 @@ export function useExternalMessageReceiver({
     sendPendingInput,
     autoApproveGuard,
     batchExecuteManager,
+    activeSteeredBatchRef,
   });
 
   const waitersRef = useRef(new Set<Waiter>());
@@ -125,10 +161,64 @@ export function useExternalMessageReceiver({
     isSeedInitializing,
     isModelsLoading,
     isModelValid,
+    isMcpConfigLoading,
     taskStatus,
     pendingApproval,
     messages.length,
     pendingInput,
+  ]);
+
+  // After a running tool batch was steered with `interrupt: true`,
+  // `sendAutomaticallyWhen` yields so the steering message goes out as its own
+  // turn with after-interruption framing once running tool calls settle.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: batchSettledTick wakes this effect when the non-reactive batchExecuteManager queue becomes idle.
+  useEffect(() => {
+    if (isSubTask) return;
+    const steered = activeSteeredBatchRef.current;
+    if (!steered) return;
+    if (isExecuting) return;
+    if (batchExecuteManager.isActive(taskId)) {
+      let cancelled = false;
+      void batchExecuteManager.whenIdle?.(taskId).then(() => {
+        if (!cancelled && !batchExecuteManager.isActive(taskId)) {
+          setBatchSettledTick((tick) => tick + 1);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (isLoading || isChatBusy?.()) {
+      activeSteeredBatchRef.current = undefined;
+      return;
+    }
+    if (isBlockingBusy || completeToolCalls.length > 0) return;
+    if (hasPendingExecutableToolCalls(messages)) return;
+
+    activeSteeredBatchRef.current = undefined;
+    // Respect an explicit user Stop/Abort while the steered batch was finishing.
+    if (autoApproveGuard.current === "stop") return;
+    if (pendingInputController.pendingInput.userInputs.length === 0) return;
+
+    sendPendingInput({
+      automatic: false,
+      interrupted: steered.skipped,
+    });
+  }, [
+    isSubTask,
+    taskId,
+    isExecuting,
+    batchExecuteManager,
+    batchSettledTick,
+    isLoading,
+    isChatBusy,
+    isBlockingBusy,
+    completeToolCalls.length,
+    messages,
+    pendingInputController,
+    sendPendingInput,
+    autoApproveGuard,
+    activeSteeredBatchRef,
   ]);
 
   useEffect(() => {
@@ -164,6 +254,11 @@ export function useExternalMessageReceiver({
       );
     };
 
+    const isChatStreaming = () => {
+      const current = latest.current;
+      return current.isLoading || current.isChatBusy?.() === true;
+    };
+
     const waitUntil = (
       predicate: () => boolean,
       deadline: number,
@@ -193,99 +288,110 @@ export function useExternalMessageReceiver({
       });
     };
 
-    const isStillQueued = (queuedId: string) =>
-      latest.current.pendingInputController.pendingInput.userInputs.some(
-        (item) => item.id === queuedId,
+    const awaitWithDeadline = (
+      promise: Promise<unknown>,
+      deadline: number,
+      timeoutMessage: string,
+    ): Promise<void> => {
+      if (isStale()) {
+        return Promise.reject(
+          new Error("Target task view unmounted before delivery completed."),
+        );
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        return Promise.reject(new Error(timeoutMessage));
+      }
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const finish = (cb: () => void) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(waiter.timer);
+          waitersRef.current.delete(waiter);
+          cb();
+        };
+        const waiter: Waiter = {
+          check: () => false,
+          resolve: () => finish(resolve),
+          reject: (error) => finish(() => reject(error)),
+          timer: setTimeout(() => {
+            finish(() => reject(new Error(timeoutMessage)));
+          }, remainingMs),
+        };
+        waitersRef.current.add(waiter);
+        promise.then(
+          () => finish(resolve),
+          (error) =>
+            finish(() =>
+              reject(error instanceof Error ? error : new Error(String(error))),
+            ),
+        );
+      });
+    };
+
+    const queueMessage = (message: string) =>
+      latest.current.pendingInputController.queueUserInput({
+        parts: [{ type: "text", text: message }],
+        display: { raw: { text: message } },
+      });
+
+    const steerRunningBatch = (
+      message: string,
+      targetId: string,
+    ): SendMessageToTaskResult => {
+      const current = latest.current;
+      // Explicit steering should continue the agent once the running tool ends.
+      current.autoApproveGuard.current = "auto";
+      queueMessage(message);
+      const skipped = current.batchExecuteManager.interrupt(
+        targetId,
+        "steered",
       );
+      current.activeSteeredBatchRef.current = {
+        skipped:
+          (current.activeSteeredBatchRef.current?.skipped ?? false) || skipped,
+      };
+      // Ensure the steered-batch flush effect wakes when the non-reactive
+      // batch queue finishes, even if React props do not change afterward.
+      void current.batchExecuteManager.whenIdle?.(targetId).then(() => {
+        if (!isStale() && !current.batchExecuteManager.isActive(targetId)) {
+          setBatchSettledTick((tick) => tick + 1);
+        }
+      });
+      return {
+        success: true,
+        status: skipped ? "interrupted" : "queued",
+        taskId: targetId,
+      };
+    };
 
     /**
-     * Attempts to flush the queued message immediately; if `LiveChatKit` is
-     * still finishing its async `loadQueuedUserInputs()` on a freshly reopened
-     * tab, retries when `pendingInput` publishes the loaded snapshot.
+     * Enqueues and flushes synchronously with zero `await` in between so
+     * `ChatToolbar`'s idle effect cannot race and steal the queued message.
      */
-    const flushQueuedMessage = async (
-      queuedId: string,
+    const enqueueAndFlush = (
+      message: string,
       interrupted: boolean,
-      deadline: number,
-    ): Promise<"flushed" | "queued"> => {
-      let lastQueuedMessageCount = latest.current.messages.length;
-      const assertDeliveredOrThrowRemoved = (): "flushed" => {
-        const current = latest.current;
-        if (
-          current.isLoading ||
-          isBatchRunning() ||
-          current.messages.length > lastQueuedMessageCount
-        ) {
-          return "flushed";
-        }
-        throw new Error(
-          `Queued message for target task "${current.taskId}" was removed before delivery.`,
-        );
-      };
-      const tryFlush = () =>
-        latest.current.sendPendingInput(
-          interrupted
-            ? { automatic: false, interrupted: true }
-            : { automatic: false },
-        );
-
-      if (isBatchRunning()) {
-        return "queued";
+      flushedStatus: "resumed" | "interrupted",
+    ): SendMessageToTaskResult => {
+      const current = latest.current;
+      const queuedId = queueMessage(message);
+      const flushed = current.sendPendingInput(
+        interrupted
+          ? { automatic: false, interrupted: true }
+          : { automatic: false },
+      );
+      if (flushed) {
+        return { success: true, status: flushedStatus, taskId: current.taskId };
       }
-      if (tryFlush()) {
-        return "flushed";
+      if (isChatStreaming() || isBatchRunning()) {
+        return { success: true, status: "queued", taskId: current.taskId };
       }
-      if (!isStillQueued(queuedId)) {
-        return assertDeliveredOrThrowRemoved();
-      }
-
-      while (!isStale() && Date.now() < deadline) {
-        if (!isStillQueued(queuedId)) {
-          return assertDeliveredOrThrowRemoved();
-        }
-        const current = latest.current;
-        if (current.isLoading || isBatchRunning()) {
-          return "queued";
-        }
-        const prevPending = current.pendingInput;
-        const prevMessageCount = current.messages.length;
-        // The entry is still queued after these messages appeared (e.g.
-        // reopened-tab history hydration), so advance the baseline per turn to
-        // avoid spinning and to keep removal detection accurate.
-        lastQueuedMessageCount = prevMessageCount;
-        try {
-          await waitUntil(
-            () =>
-              !isStillQueued(queuedId) ||
-              latest.current.isLoading ||
-              isBatchRunning() ||
-              latest.current.messages.length !== prevMessageCount ||
-              latest.current.pendingInput !== prevPending,
-            deadline,
-            "Timed out waiting for queued input storage to load.",
-          );
-        } catch {
-          return isStillQueued(queuedId)
-            ? "queued"
-            : assertDeliveredOrThrowRemoved();
-        }
-        if (!isStillQueued(queuedId)) {
-          return assertDeliveredOrThrowRemoved();
-        }
-        if (latest.current.isLoading || isBatchRunning()) {
-          return "queued";
-        }
-        if (tryFlush()) {
-          return "flushed";
-        }
-        if (!isStillQueued(queuedId)) {
-          return assertDeliveredOrThrowRemoved();
-        }
-      }
-
-      return isStillQueued(queuedId)
-        ? "queued"
-        : assertDeliveredOrThrowRemoved();
+      current.pendingInputController.removeUserInput(queuedId);
+      throw new Error(
+        `Failed to deliver message to target task "${current.taskId}".`,
+      );
     };
 
     const deliverOne = async (
@@ -304,9 +410,11 @@ export function useExternalMessageReceiver({
         throw new Error("The message is empty.");
       }
 
-      if (latest.current.isModelsLoading) {
+      if (latest.current.isModelsLoading || latest.current.isMcpConfigLoading) {
         await waitUntil(
-          () => !latest.current.isModelsLoading,
+          () =>
+            !latest.current.isModelsLoading &&
+            !latest.current.isMcpConfigLoading,
           deadline,
           `Timed out waiting for model configuration on target task "${targetId}".`,
         );
@@ -330,54 +438,56 @@ export function useExternalMessageReceiver({
         assertActiveAndWithinBudget(deadline, targetId, timeoutMs);
       }
 
+      // Wait for persisted queued inputs to load on a reopened tab so
+      // `flushPendingInput` succeeds synchronously without polling heuristics.
+      const queuedInputsReady =
+        latest.current.pendingInputController.whenQueuedUserInputsLoaded?.();
+      if (queuedInputsReady) {
+        await awaitWithDeadline(
+          queuedInputsReady,
+          deadline,
+          `Timed out waiting for queued input storage on target task "${targetId}".`,
+        );
+        assertActiveAndWithinBudget(deadline, targetId, timeoutMs);
+      }
+
       const interrupt = params.interrupt === true;
       const state = latest.current;
-      const queuedId = state.pendingInputController.queueUserInput({
-        parts: [{ type: "text", text: params.message }],
-        display: { raw: { text: params.message } },
-      });
 
       // Do not interrupt compaction or mermaid repair; the idle effect delivers
       // the queued input once the blocking operation completes.
       if (state.isBlockingBusy) {
+        queueMessage(params.message);
         return { success: true, status: "queued", taskId: targetId };
       }
 
       // Actively executing tool batch (including the window immediately after
       // clicking Approve before React commits `isExecuting = true`): running
-      // calls finish; `interrupt: true` skips unstarted calls so the queued
-      // message rides the next turn right away.
+      // calls finish; `interrupt: true` skips unstarted calls and flushes the
+      // steering message as its own turn once running calls settle.
       if (isBatchRunning()) {
         if (!interrupt) {
+          queueMessage(params.message);
           return { success: true, status: "queued", taskId: targetId };
         }
-        const skipped = state.batchExecuteManager.interrupt(
-          targetId,
-          "steered",
-        );
-        return {
-          success: true,
-          status: skipped ? "interrupted" : "queued",
-          taskId: targetId,
-        };
+        return steerRunningBatch(params.message, targetId);
       }
 
-      // Active model request or auto-approved tool call about to start.
-      if (state.isLoading || state.isAboutToExecuteWithAutoApprove) {
+      // Active model request.
+      if (isChatStreaming()) {
         if (!interrupt) {
+          queueMessage(params.message);
           return { success: true, status: "queued", taskId: targetId };
         }
-        const messageCountBeforeStop = state.messages.length;
+        const prevAutoApproveGuard = state.autoApproveGuard.current;
         state.autoApproveGuard.current = "stop";
-        if (state.isLoading) {
-          try {
-            await state.stopChat();
-          } catch (error) {
-            logger.warn("Failed to stop target task stream for steering", {
-              taskId: targetId,
-              error,
-            });
-          }
+        try {
+          await state.stopChat();
+        } catch (error) {
+          logger.warn("Failed to stop target task stream for steering", {
+            taskId: targetId,
+            error,
+          });
         }
         try {
           await waitUntil(
@@ -385,34 +495,33 @@ export function useExternalMessageReceiver({
             deadline,
             `Timed out waiting for target task "${targetId}" to stop before delivering steering message.`,
           );
+          assertActiveAndWithinBudget(deadline, targetId, timeoutMs);
         } catch (error) {
-          // Retract the queued entry if still unconsumed so a caller retry
-          // cannot duplicate the instruction; acknowledge acceptance only if
-          // the conversation actually grew while stopping (not if removed).
-          const removed =
-            latest.current.pendingInputController.removeUserInput(queuedId);
-          if (
-            !removed &&
-            !isStillQueued(queuedId) &&
-            latest.current.messages.length > messageCountBeforeStop
-          ) {
-            return { success: true, status: "queued", taskId: targetId };
-          }
+          latest.current.autoApproveGuard.current = prevAutoApproveGuard;
           throw error;
         }
         if (isBatchRunning()) {
-          const skipped = latest.current.batchExecuteManager.interrupt(
-            targetId,
-            "steered",
-          );
-          return {
-            success: true,
-            status: skipped ? "interrupted" : "queued",
-            taskId: targetId,
-          };
+          return steerRunningBatch(params.message, targetId);
         }
-        await flushQueuedMessage(queuedId, true, deadline);
-        return { success: true, status: "interrupted", taskId: targetId };
+        try {
+          const result = enqueueAndFlush(params.message, true, "interrupted");
+          if ("success" in result && result.status === "queued") {
+            latest.current.autoApproveGuard.current = "auto";
+          }
+          return result;
+        } catch (error) {
+          latest.current.autoApproveGuard.current = prevAutoApproveGuard;
+          throw error;
+        }
+      }
+
+      // Auto-approved tool call about to start (no request or batch active yet).
+      if (state.isAboutToExecuteWithAutoApprove) {
+        if (!interrupt) {
+          queueMessage(params.message);
+          return { success: true, status: "queued", taskId: targetId };
+        }
+        return enqueueAndFlush(params.message, true, "interrupted");
       }
 
       // Waiting for manual tool approval: never auto-approve.
@@ -423,14 +532,10 @@ export function useExternalMessageReceiver({
         state.pendingApproval.name !== "retry";
       if (hasManualToolApproval) {
         if (!interrupt) {
+          queueMessage(params.message);
           return { success: true, status: "queued", taskId: targetId };
         }
-        const outcome = await flushQueuedMessage(queuedId, true, deadline);
-        return {
-          success: true,
-          status: outcome === "flushed" ? "interrupted" : "queued",
-          taskId: targetId,
-        };
+        return enqueueAndFlush(params.message, true, "interrupted");
       }
 
       // Freshly spawned task whose initial prompt is about to be started by
@@ -441,16 +546,12 @@ export function useExternalMessageReceiver({
         state.messages.length === 1 &&
         state.messages[0]?.role === "user"
       ) {
+        queueMessage(params.message);
         return { success: true, status: "queued", taskId: targetId };
       }
 
       // Idle / completed / failed / pending-input / awaiting follow-up answer / retry countdown.
-      const outcome = await flushQueuedMessage(queuedId, false, deadline);
-      return {
-        success: true,
-        status: outcome === "flushed" ? "resumed" : "queued",
-        taskId: targetId,
-      };
+      return enqueueAndFlush(params.message, false, "resumed");
     };
 
     const enqueueDelivery = (
@@ -490,12 +591,12 @@ export function useExternalMessageReceiver({
       return next;
     };
 
-    setDeliverExternalMessage(enqueueDelivery);
+    const clearDeliverHandler = setDeliverExternalMessage(enqueueDelivery);
 
     return () => {
       unmountedRef.current = true;
       generationRef.current += 1;
-      setDeliverExternalMessage(null);
+      clearDeliverHandler();
       const unmountError = new Error(
         "Target task view unmounted before delivery completed.",
       );

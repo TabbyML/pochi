@@ -91,15 +91,19 @@ export const SendMessageTool: React.FC<ToolProps<"sendMessage">> = ({
             className="flex flex-col gap-1.5 rounded-md border px-2 py-1.5"
             aria-label="subagent-message"
           >
-            {targetId && (
-              <MessageTarget
-                targetId={targetId}
-                taskId={resolvedTaskId}
-                localTaskTitle={localTask?.title}
-                hasLocalTask={localTask !== undefined}
-                isTopLevelTarget={isTopLevelTarget}
-              />
-            )}
+            {targetId &&
+              (isTopLevelTarget ? (
+                <TopLevelTaskTarget taskId={resolvedTaskId} />
+              ) : localTask ? (
+                <SubagentTarget
+                  taskId={resolvedTaskId}
+                  title={localTask.title}
+                />
+              ) : (
+                <code className="truncate bg-transparent p-0 font-mono text-muted-foreground text-xs">
+                  {targetId}
+                </code>
+              ))}
             {input?.message && (
               <div className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-2 text-sm">
                 {input.message}
@@ -112,50 +116,36 @@ export const SendMessageTool: React.FC<ToolProps<"sendMessage">> = ({
   );
 };
 
-/** The subagent or spawned top-level task a message goes to. */
-function MessageTarget({
-  targetId,
+/** A spawned top-level task target: Task badge and clickable title. */
+function TopLevelTaskTarget({ taskId }: { taskId: string }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2 text-sm">
+      <Badge
+        variant="secondary"
+        className="inline-flex h-5 shrink-0 py-0 align-top"
+      >
+        {TopLevelTaskBadgeLabel}
+      </Badge>
+      <TaskReferenceBadge
+        id={taskId}
+        variant="plain"
+        className="min-w-0 flex-1 truncate text-muted-foreground"
+      />
+    </div>
+  );
+}
+
+/** A local background subagent target: its agent badge, title, and live status. */
+function SubagentTarget({
   taskId,
-  localTaskTitle,
-  hasLocalTask,
-  isTopLevelTarget,
+  title: localTaskTitle,
 }: {
-  targetId: string;
   taskId: string;
-  localTaskTitle: string | null | undefined;
-  hasLocalTask: boolean;
-  isTopLevelTarget: boolean;
+  title: string | null | undefined;
 }) {
   const { t } = useTranslation();
   const { backgroundTaskState } = useBackgroundTaskState(taskId);
   const status = useBackgroundSubagentStatus(taskId);
-
-  if (isTopLevelTarget) {
-    return (
-      <div className="flex min-w-0 items-center gap-2 text-sm">
-        <Badge
-          variant="secondary"
-          className="inline-flex h-5 shrink-0 py-0 align-top"
-        >
-          {TopLevelTaskBadgeLabel}
-        </Badge>
-        <TaskReferenceBadge
-          id={taskId}
-          variant="plain"
-          className="min-w-0 flex-1 truncate text-muted-foreground"
-        />
-      </div>
-    );
-  }
-
-  // Not a known subagent or top-level task, e.g. an id the model got wrong.
-  if (!hasLocalTask) {
-    return (
-      <code className="truncate bg-transparent p-0 font-mono text-muted-foreground text-xs">
-        {targetId}
-      </code>
-    );
-  }
 
   const agentType = backgroundTaskState?.agentType || "Subagent";
   const title = localTaskTitle || t("backgroundTasks.untitled");

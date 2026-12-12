@@ -78,7 +78,12 @@ export async function routeSendMessageToTask(
         }
       };
       clearOwnedEntry = clearEntry;
-      const rawOpen = deps.reopenPanel(targetTaskId, spawnedBy.cwd);
+      let rawOpen: Promise<void>;
+      try {
+        rawOpen = deps.reopenPanel(targetTaskId, spawnedBy.cwd);
+      } catch (error) {
+        rawOpen = Promise.reject(error);
+      }
       openPromise = rawOpen.finally(clearEntry);
       // Avoid unhandled rejection if a caller times out before rawOpen fails.
       openPromise.catch(() => undefined);
@@ -183,7 +188,6 @@ export function bindPanelOwnershipHostApi(
 export async function openTaskWithOwnership(
   params: PochiTaskParams,
   deps: {
-    isExistingUnownedTask?(taskId: string): boolean;
     /** Returns `true` when ownership was newly created by this call. */
     setSpawnedBy(
       taskId: string,
@@ -209,11 +213,6 @@ export async function openTaskWithOwnership(
       : undefined;
   let createdOwnership = false;
   if (spawnedBy) {
-    if (deps.isExistingUnownedTask?.(spawnedBy.taskId)) {
-      throw new Error(
-        `Task "${spawnedBy.taskId}" already exists without parent ownership.`,
-      );
-    }
     createdOwnership = await deps.setSpawnedBy(
       spawnedBy.taskId,
       spawnedBy.metadata,
@@ -327,6 +326,99 @@ export async function deliverExternalMessageToPanel(
         },
       );
   });
+}
+
+export function createPanelWaiterRegistry<T>() {
+  const waiters = new Map<
+    string,
+    Set<{
+      resolve: (panel: T) => void;
+      reject: (error: Error) => void;
+    }>
+  >();
+  const recentOpenErrors = new Map<string, Error>();
+
+  return {
+    clearError(uid: string): void {
+      recentOpenErrors.delete(uid);
+    },
+    resolve(uid: string, panel: T): void {
+      recentOpenErrors.delete(uid);
+      const pending = waiters.get(uid);
+      if (!pending) return;
+      waiters.delete(uid);
+      for (const waiter of pending) {
+        waiter.resolve(panel);
+      }
+    },
+    reject(uid: string, error: Error): void {
+      recentOpenErrors.set(uid, error);
+      const cleanupTimer = setTimeout(() => {
+        if (recentOpenErrors.get(uid) === error) {
+          recentOpenErrors.delete(uid);
+        }
+      }, 30_000);
+      cleanupTimer.unref?.();
+
+      const pending = waiters.get(uid);
+      if (!pending) return;
+      waiters.delete(uid);
+      for (const waiter of pending) {
+        waiter.reject(error);
+      }
+    },
+    waitFor(
+      uid: string,
+      getExisting: () => T | undefined,
+      timeoutMs = DefaultExternalMessageTimeoutMs,
+    ): Promise<T> {
+      const existing = getExisting();
+      if (existing) {
+        return Promise.resolve(existing);
+      }
+      const recentError = recentOpenErrors.get(uid);
+      if (recentError) {
+        return Promise.reject(recentError);
+      }
+      if (timeoutMs <= 0) {
+        return Promise.reject(
+          new Error(
+            `Timed out waiting for target task panel "${uid}" to open (${timeoutMs}ms).`,
+          ),
+        );
+      }
+      return new Promise<T>((resolve, reject) => {
+        let pending = waiters.get(uid);
+        if (!pending) {
+          pending = new Set();
+          waiters.set(uid, pending);
+        }
+        const waiter = {
+          resolve: (panel: T) => {
+            clearTimeout(timer);
+            resolve(panel);
+          },
+          reject: (error: Error) => {
+            clearTimeout(timer);
+            reject(error);
+          },
+        };
+        const timer = setTimeout(() => {
+          const current = waiters.get(uid);
+          current?.delete(waiter);
+          if (current?.size === 0) {
+            waiters.delete(uid);
+          }
+          reject(
+            new Error(
+              `Timed out waiting for target task panel "${uid}" to open (${timeoutMs}ms).`,
+            ),
+          );
+        }, timeoutMs);
+        pending.add(waiter);
+      });
+    },
+  };
 }
 
 function raceWithTimeout<T>(

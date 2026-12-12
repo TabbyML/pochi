@@ -76,13 +76,18 @@ const deliverExternalMessageWaiters = new Set<
 
 export function setDeliverExternalMessage(
   impl: DeliverExternalMessageFn | null,
-) {
+): () => void {
   deliverExternalMessageImpl = impl;
-  if (!impl) return;
+  if (!impl) return () => {};
   for (const resolve of [...deliverExternalMessageWaiters]) {
     deliverExternalMessageWaiters.delete(resolve);
     resolve(impl);
   }
+  return () => {
+    if (deliverExternalMessageImpl === impl) {
+      deliverExternalMessageImpl = null;
+    }
+  };
 }
 
 function waitForDeliverExternalMessage(

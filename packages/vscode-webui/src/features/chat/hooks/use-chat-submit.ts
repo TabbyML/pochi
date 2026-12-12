@@ -83,6 +83,7 @@ interface UseChatSubmitProps {
 
 export type PendingInputController = {
   readonly pendingInput: PendingInput;
+  whenQueuedUserInputsLoaded?: () => Promise<void>;
   queueUserInput: (input: Omit<QueuedUserInput, "id">) => string;
   removeUserInput: (id: string) => QueuedUserInput | undefined;
   flushPendingInput: (options?: {
