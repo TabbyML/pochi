@@ -95,6 +95,7 @@ interface ChatToolbarProps {
   taskId: string;
   isRepairingMermaid?: boolean;
   mcpConfigOverride?: McpConfigOverride;
+  isMcpConfigLoading?: boolean;
   getSystemPrompt?: () => string | undefined;
   /** Input the chat kit has not delivered yet, mirrored for rendering. */
   pendingInput: PendingInput;
@@ -126,6 +127,7 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
   taskId,
   isRepairingMermaid = false,
   mcpConfigOverride,
+  isMcpConfigLoading = false,
   getSystemPrompt,
   pendingInput,
   pendingInputController,
@@ -250,9 +252,17 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
     isSubTask,
   });
 
+  const canSendMessage = allowSendMessage && !isMcpConfigLoading;
   const canSubmit =
-    isSubmitEnabled && !isSkillsLoading && !isCustomAgentsLoading;
-  const canSteer = allowSteer && !isSkillsLoading && !isCustomAgentsLoading;
+    isSubmitEnabled &&
+    !isSkillsLoading &&
+    !isCustomAgentsLoading &&
+    !isMcpConfigLoading;
+  const canSteer =
+    allowSteer &&
+    !isSkillsLoading &&
+    !isCustomAgentsLoading &&
+    !isMcpConfigLoading;
   const compactEnabled = !(
     isRunning || totalTokens < constants.CompactTaskMinTokens
   );
@@ -274,7 +284,7 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
     isRunning,
     isSubmitEnabled: canSubmit,
     isStopEnabled,
-    allowSendMessage,
+    allowSendMessage: canSendMessage,
     allowSteer: canSteer,
     pendingApproval,
     pendingInputController,
@@ -299,7 +309,7 @@ export const ChatToolbar: React.FC<ChatToolbarProps> = ({
   const taskStatus = task?.status;
   const isIdle =
     status === "ready" &&
-    allowSendMessage &&
+    canSendMessage &&
     !pendingApproval &&
     (taskStatus === undefined ||
       taskStatus === "pending-input" ||

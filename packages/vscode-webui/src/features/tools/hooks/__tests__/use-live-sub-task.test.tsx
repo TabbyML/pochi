@@ -6,6 +6,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLiveSubTask } from "../use-live-sub-task";
 
 const useLiveChatKitGettersMock = vi.hoisted(() => vi.fn(() => ({})));
+const mcpConfigOverrideState = vi.hoisted(() => ({
+  mcpConfigOverride: undefined as
+    | Record<string, { disabledTools: string[] }>
+    | undefined,
+  isLoading: false,
+}));
+const useTaskMcpConfigOverrideMock = vi.hoisted(() =>
+  vi.fn((_taskId?: string | null) => ({
+    mcpConfigOverride: mcpConfigOverrideState.mcpConfigOverride,
+    setMcpConfigOverride: undefined,
+    isLoading: mcpConfigOverrideState.isLoading,
+  })),
+);
 const storeMock = vi.hoisted(() => ({
   storeId: "store-1",
   useQuery: vi.fn(() => ({
@@ -62,6 +75,10 @@ vi.mock("@/lib/hooks/use-custom-agents", () => ({
     customAgentModel: undefined,
     isLoading: false,
   }),
+}));
+
+vi.mock("@/lib/hooks/use-task-mcp-config-override", () => ({
+  useTaskMcpConfigOverride: useTaskMcpConfigOverrideMock,
 }));
 
 vi.mock("@/lib/remote-blob-store", () => ({
@@ -144,6 +161,9 @@ function makeToolCallStatusRegistry() {
 describe("useLiveSubTask", () => {
   beforeEach(() => {
     useLiveChatKitGettersMock.mockClear();
+    useTaskMcpConfigOverrideMock.mockClear();
+    mcpConfigOverrideState.mcpConfigOverride = undefined;
+    mcpConfigOverrideState.isLoading = false;
     storeMock.useQuery.mockClear();
     retryErrorMock.current = undefined;
     retryImplMock.mockReset();
@@ -209,6 +229,65 @@ describe("useLiveSubTask", () => {
 
     expect(useLiveChatKitGettersMock).toHaveBeenCalledWith(
       expect.objectContaining({ cwd: "/repo.worktree/subagent-1" }),
+    );
+  });
+
+  it("inherits the parent task mcpConfigOverride and passes it to getters", () => {
+    mcpConfigOverrideState.mcpConfigOverride = {
+      context7: { disabledTools: ["getLibraryDocs"] },
+    };
+    renderHook(() =>
+      useLiveSubTask(
+        { tool: makeTool("guide"), isExecuting: false },
+        makeToolCallStatusRegistry(),
+      ),
+    );
+
+    expect(useTaskMcpConfigOverrideMock).toHaveBeenCalledWith("parent-1");
+    expect(useLiveChatKitGettersMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mcpConfigOverride: {
+          context7: { disabledTools: ["getLibraryDocs"] },
+        },
+      }),
+    );
+  });
+
+  it("waits for the parent mcpConfigOverride to finish loading before starting or retrying", async () => {
+    vi.useFakeTimers();
+    mcpConfigOverrideState.isLoading = true;
+    retryErrorMock.current = new ReadyForRetryError();
+    streamingResultMock.current = {
+      toolName: "newTask",
+      abortSignal: new AbortController().signal,
+      throws: vi.fn(),
+    };
+
+    const { rerender } = renderHook(() =>
+      useLiveSubTask(
+        { tool: makeTool("guide"), isExecuting: true },
+        makeToolCallStatusRegistry(),
+      ),
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    expect(retryImplMock).not.toHaveBeenCalled();
+
+    mcpConfigOverrideState.isLoading = false;
+    mcpConfigOverrideState.mcpConfigOverride = {
+      context7: { disabledTools: [] },
+    };
+    await act(async () => {
+      rerender();
+    });
+
+    expect(retryImplMock).toHaveBeenCalledOnce();
+    expect(useLiveChatKitGettersMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        mcpConfigOverride: { context7: { disabledTools: [] } },
+      }),
     );
   });
 

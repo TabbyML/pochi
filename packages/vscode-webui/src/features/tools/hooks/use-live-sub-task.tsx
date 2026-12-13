@@ -14,6 +14,7 @@ import {
 } from "@/features/retry";
 import { useCustomAgent } from "@/lib/hooks/use-custom-agents";
 import { useDebounceState } from "@/lib/hooks/use-debounce-state";
+import { useTaskMcpConfigOverride } from "@/lib/hooks/use-task-mcp-config-override";
 import { blobStore } from "@/lib/remote-blob-store";
 import { useDefaultStore } from "@/lib/use-default-store";
 
@@ -99,6 +100,8 @@ export function useLiveSubTask(
 
   const store = useDefaultStore();
   const task = store.useQuery(catalog.queries.makeTaskQuery(uid));
+  const { mcpConfigOverride, isLoading: isMcpConfigLoading } =
+    useTaskMcpConfigOverride(task?.parentId);
   const todosRef = useRef<Todo[] | undefined>(undefined);
   todosRef.current =
     tool.state !== "input-streaming" &&
@@ -110,6 +113,7 @@ export function useLiveSubTask(
     isSubTask: true,
     omitCustomRules: customAgent?.omitAgentsMd === true,
     modelOverride: customAgentModel,
+    mcpConfigOverride,
     taskId: uid,
     cwd: task?.cwd,
   });
@@ -284,9 +288,11 @@ export function useLiveSubTask(
     if (
       isExecuting &&
       // Don't arm a retry while the lifecycle is still preparing the task
-      // (e.g. creating its isolated worktree); the init autostart sends the
-      // first request once it's ready.
+      // (e.g. creating its isolated worktree) or parent MCP config is loading;
+      // the init autostart sends the first request once it's ready.
       streamingResult &&
+      !!task?.parentId &&
+      !isMcpConfigLoading &&
       errorForRetry &&
       (status === "ready" || status === "error")
     ) {
@@ -302,6 +308,8 @@ export function useLiveSubTask(
     status,
     isExecuting,
     lifecycle.streamingResult,
+    task?.parentId,
+    isMcpConfigLoading,
   ]);
   useEffect(() => {
     const streamingResult = ensureNewTaskStreamingResult(
@@ -374,7 +382,9 @@ export function useLiveSubTask(
       // Wait for the lifecycle to finish preparing the task (e.g. creating
       // its isolated worktree) so the first request sees the final cwd.
       !!ensureNewTaskStreamingResult(lifecycle.streamingResult) &&
+      !!task?.parentId &&
       !isCustomAgentLoading &&
+      !isMcpConfigLoading &&
       currentStepCount <= SubtaskMaxStep &&
       !abortController.current.signal.aborted &&
       // task is not completed or aborted

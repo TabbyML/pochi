@@ -74,6 +74,7 @@ export {
   buildTaskScopedMcpInfo,
   buildInstructionsFromConnections,
   buildToolsetFromConnections,
+  resolveTaskMcpInfo,
 } from "./mcp-util";
 export {
   decodeStoreIdFromUriAuthority,

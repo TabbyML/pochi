@@ -1,7 +1,12 @@
 import type { PochiRequestUseCase } from "@getpochi/common";
+import type { McpServerConnection, McpStatus } from "@getpochi/common/mcp-utils";
+import { resolveTaskMcpInfo } from "@getpochi/common/vscode-webui-bridge";
 import { asSchema, streamText } from "ai";
 import { describe, expect, it, vi } from "vitest";
-import { FlexibleChatTransport } from "../flexible-chat-transport";
+import {
+  FlexibleChatTransport,
+  type PrepareRequestGetters,
+} from "../flexible-chat-transport";
 import { createForkAgent } from "../../background-task/fork-agent";
 import type { Message } from "../../types";
 
@@ -31,11 +36,15 @@ async function getRequest(
     },
   ],
   systemPromptOverride?: string,
+  extraGetters?: Partial<PrepareRequestGetters>,
 ) {
   const transport = new FlexibleChatTransport({
     store: { storeId: "test" } as never,
     blobStore: {} as never,
-    getters: { getLLM: () => ({ id: "test" }) as never },
+    getters: {
+      getLLM: () => ({ id: "test" }) as never,
+      ...extraGetters,
+    },
     requestUseCase,
     isSubTask: false,
     systemPromptOverride,
@@ -50,8 +59,16 @@ async function getRequest(
   return vi.mocked(streamText).mock.calls.at(-1)![0];
 }
 
-async function getToolDefinitions(requestUseCase: PochiRequestUseCase) {
-  const { tools } = await getRequest(requestUseCase);
+async function getToolDefinitions(
+  requestUseCase: PochiRequestUseCase,
+  extraGetters?: Partial<PrepareRequestGetters>,
+) {
+  const { tools } = await getRequest(
+    requestUseCase,
+    undefined,
+    undefined,
+    extraGetters,
+  );
   expect(tools?.executeCommand).toBeDefined();
   return Promise.all(
     Object.entries(tools ?? {}).map(async ([name, definition]) => ({
@@ -111,6 +128,77 @@ describe("fork agent tool cache", () => {
     async (requestUseCase) => {
       const parentTools = await getToolDefinitions("agent");
       const forkTools = await getToolDefinitions(requestUseCase);
+      expect(JSON.stringify(forkTools)).toBe(JSON.stringify(parentTools));
+    },
+  );
+
+  it.each(["task-memory", "auto-memory", "auto-memory-dream"] as const)(
+    "%s preserves parent tool schemas when parent uses mcpConfigOverride via async getMcpInfo",
+    async (requestUseCase) => {
+      const connections: Record<string, McpServerConnection> = {
+        context7: {
+          status: "ready",
+          error: undefined,
+          instructions: "Use Context7 docs.",
+          tools: {
+            resolveLibraryId: {
+              description: "Resolve library id",
+              disabled: false,
+              inputSchema: { jsonSchema: { type: "object" } },
+            },
+            getLibraryDocs: {
+              description: "Fetch library docs",
+              disabled: false,
+              inputSchema: { jsonSchema: { type: "object" } },
+            },
+          },
+        },
+        github: {
+          status: "ready",
+          error: undefined,
+          instructions: "Use GitHub tools.",
+          tools: {
+            listIssues: {
+              description: "List issues",
+              disabled: false,
+              inputSchema: { jsonSchema: { type: "object" } },
+            },
+          },
+        },
+      };
+      const mcpStatus: McpStatus = {
+        connections,
+        toolset: {
+          resolveLibraryId: {
+            description: "Resolve library id",
+            inputSchema: { jsonSchema: { type: "object" } },
+          },
+          getLibraryDocs: {
+            description: "Fetch library docs",
+            inputSchema: { jsonSchema: { type: "object" } },
+          },
+          listIssues: {
+            description: "List issues",
+            inputSchema: { jsonSchema: { type: "object" } },
+          },
+        },
+        instructions: "",
+      };
+      const parentOverride = {
+        context7: { disabledTools: ["getLibraryDocs"] },
+      };
+
+      const parentTools = await getToolDefinitions("agent", {
+        getMcpInfo: () => resolveTaskMcpInfo(mcpStatus, parentOverride),
+      });
+      const forkTools = await getToolDefinitions(requestUseCase, {
+        getMcpInfo: async () => resolveTaskMcpInfo(mcpStatus, parentOverride),
+      });
+
+      const forkToolNames = forkTools.map((tool) => tool.name);
+      expect(forkToolNames).toContain("resolveLibraryId");
+      expect(forkToolNames).not.toContain("getLibraryDocs");
+      expect(forkToolNames).not.toContain("listIssues");
       expect(JSON.stringify(forkTools)).toBe(JSON.stringify(parentTools));
     },
   );

@@ -194,10 +194,10 @@ export type PrepareRequestGetters = {
   /** Task transcript index; available even when long-term memory is off. */
   getTaskHistory?: () => Promise<TaskHistoryContext | undefined>;
   isTodoModeActive?: () => boolean;
-  getMcpInfo?: () => {
+  getMcpInfo?: () => MaybePromise<{
     toolset: Record<string, McpTool>;
     instructions: string;
-  };
+  }>;
   getCustomAgents?: () => CustomAgent[] | undefined;
   /** Models the newTask tool may pick from; snapshotted to keep the prompt cacheable. */
   getModels?: () => NewTaskModelOption[] | undefined;
@@ -280,7 +280,7 @@ export class FlexibleChatTransport implements ChatTransport<Message> {
       : await this.getters.getTaskHistory?.();
     messages = prompts.injectEnvironment(messages, environment) as Message[];
     messages = prompts.injectAutoMemory(messages, autoMemory) as Message[];
-    const mcpInfo = this.getters.getMcpInfo?.();
+    const mcpInfo = await this.getters.getMcpInfo?.();
     const customAgents = this.getters.getCustomAgents?.();
     const models = this.isSubTask ? undefined : this.getters.getModels?.();
     const skills = this.getters.getSkills?.();

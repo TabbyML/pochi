@@ -12,9 +12,11 @@ import {
   type CustomAgentFile,
   type DisplayModel,
   type ExecuteCommandResult,
+  type McpConfigOverride,
   type SkillFile,
   isValidCustomAgentFile,
   isValidSkillFile,
+  resolveTaskMcpInfo,
 } from "@getpochi/common/vscode-webui-bridge";
 import {
   type BackgroundCommandAdaptor,
@@ -56,8 +58,13 @@ export class VscodeRunningTaskAdaptor implements RunningTaskAdaptor {
   private taskHistoryCache: Promise<TaskHistoryContext | undefined> | null =
     null;
   private readonly unsubscribers: Array<() => void> = [];
+  private readonly disposeController = new AbortController();
   private readonly ready: Promise<void>;
   private readonly taskLLMs = new Map<string, LLMRequestData>();
+  private readonly mcpConfigOverrides = new Map<
+    string,
+    Promise<{ value: McpConfigOverride | undefined }>
+  >();
   private disposed = false;
 
   /** `store` is needed to save browser recordings of background tasks. */
@@ -78,6 +85,8 @@ export class VscodeRunningTaskAdaptor implements RunningTaskAdaptor {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.disposeController.abort();
+    this.mcpConfigOverrides.clear();
     this.taskLLMs.clear();
     for (const unsubscribe of this.unsubscribers.splice(0)) {
       unsubscribe();
@@ -140,6 +149,7 @@ export class VscodeRunningTaskAdaptor implements RunningTaskAdaptor {
   getRequestGetters(
     context: Parameters<RunningTaskAdaptor["getRequestGetters"]>[0],
   ) {
+    const mcpConfigTaskId = context.parentTaskId ?? context.taskId;
     return {
       getLLM: () => {
         const llm = this.getLLM();
@@ -158,10 +168,11 @@ export class VscodeRunningTaskAdaptor implements RunningTaskAdaptor {
         }),
       getAutoMemory: () => this.getAutoMemory(),
       getTaskHistory: () => this.getTaskHistory(),
-      getMcpInfo: () => ({
-        toolset: this.mcpStatus.toolset,
-        instructions: this.mcpStatus.instructions,
-      }),
+      getMcpInfo: async () => {
+        const mcpConfigOverride =
+          await this.getMcpConfigOverride(mcpConfigTaskId);
+        return resolveTaskMcpInfo(this.mcpStatus, mcpConfigOverride);
+      },
       getCustomAgents: () => this.customAgents.filter(isValidCustomAgentFile),
       getSkills: () => this.skills.filter(isValidSkillFile),
       getSubagentWorktreePath: (taskId: string) =>
@@ -484,6 +495,43 @@ export class VscodeRunningTaskAdaptor implements RunningTaskAdaptor {
     };
     pending.then((context) => context || retry(), retry);
     return pending;
+  }
+
+  private async getMcpConfigOverride(
+    taskId: string,
+  ): Promise<McpConfigOverride | undefined> {
+    if (this.disposed) {
+      throw new Error("Background task adaptor is disposed.");
+    }
+    let pending = this.mcpConfigOverrides.get(taskId);
+    if (!pending) {
+      pending = vscodeHost
+        .readMcpConfigOverride(taskId)
+        .then(async (result) => {
+          if (this.disposed) {
+            throw new Error("Background task adaptor is disposed.");
+          }
+          const connected = await connectSignal(
+            result.value,
+            this.disposeController.signal,
+          );
+          if (this.disposed) {
+            throw new Error("Background task adaptor is disposed.");
+          }
+          return connected;
+        });
+      this.mcpConfigOverrides.set(taskId, pending);
+      pending.catch(() => {
+        if (this.mcpConfigOverrides.get(taskId) === pending) {
+          this.mcpConfigOverrides.delete(taskId);
+        }
+      });
+    }
+    const overrideSignal = await pending;
+    if (this.disposed) {
+      throw new Error("Background task adaptor is disposed.");
+    }
+    return overrideSignal.value;
   }
 }
 
