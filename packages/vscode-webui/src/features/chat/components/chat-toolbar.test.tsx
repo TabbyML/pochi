@@ -271,6 +271,7 @@ interface RenderToolbarOptions {
   messages?: Message[];
   todos?: Todo[];
   pendingNotifications?: BackgroundJobNotificationPart[];
+  isMcpConfigLoading?: boolean;
 }
 
 /** A fake chat kit owning the pending input, re-rendering the toolbar. */
@@ -334,10 +335,11 @@ function renderToolbar(
     messages = [],
     todos = [auditTodo],
     pendingNotifications = [],
+    isMcpConfigLoading = false,
   }: RenderToolbarOptions = {},
 ) {
   const pendingInput = createPendingInput(pendingNotifications);
-  function Toolbar() {
+  function Toolbar({ mcpLoading }: { mcpLoading: boolean }) {
     return (
       <ChatToolbar
         chat={
@@ -379,14 +381,20 @@ function renderToolbar(
         todoPaused={false}
         onTodoPausedChange={vi.fn()}
         taskId="task-1"
+        isMcpConfigLoading={mcpLoading}
         pendingInput={pendingInput.useMirror()}
         pendingInputController={pendingInput.controller}
         persistToolOutput={vi.fn()}
       />
     );
   }
-  render(<Toolbar />);
-  return pendingInput;
+  const rendered = render(<Toolbar mcpLoading={isMcpConfigLoading} />);
+  return {
+    ...pendingInput,
+    setMcpConfigLoading(next: boolean) {
+      rendered.rerender(<Toolbar mcpLoading={next} />);
+    },
+  };
 }
 function notificationPart(
   backgroundJobId: string,
@@ -716,6 +724,32 @@ describe("ChatToolbar", () => {
         chatInputFormMocks.props?.onSteerQueuedMessages?.();
       });
       expect(chatSubmitMocks.handleSteer).toHaveBeenCalledOnce();
+    });
+    it("holds idle pending input delivery and submission while mcpConfigOverride is loading", () => {
+      const toolbar = renderToolbar(true, {
+        pendingNotifications: [notificationPart("bgjob-cmd-1")],
+        isMcpConfigLoading: true,
+      });
+
+      expect(chatSubmitMocks.sendPendingInput).not.toHaveBeenCalled();
+      expect(chatSubmitMocks.useChatSubmit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          isSubmitEnabled: false,
+          allowSendMessage: false,
+          allowSteer: false,
+        }),
+      );
+
+      toolbar.setMcpConfigLoading(false);
+
+      expect(chatSubmitMocks.sendPendingInput).toHaveBeenCalledWith({
+        automatic: true,
+      });
+      expect(chatSubmitMocks.useChatSubmit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          allowSendMessage: true,
+        }),
+      );
     });
   });
 });

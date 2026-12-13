@@ -183,12 +183,20 @@ function Chat({
   });
   const autoApproveGuard = useAutoApproveGuard();
 
-  // Get mcpConfigOverride from TaskStateStore
+  // Subtasks inherit their parent task's mcpConfigOverride from TaskStateStore.
+  const mcpConfigTaskId = task?.parentId ?? uid;
   const {
     mcpConfigOverride,
     setMcpConfigOverride,
     isLoading: isMcpConfigLoading,
-  } = useTaskMcpConfigOverride(uid);
+  } = useTaskMcpConfigOverride(mcpConfigTaskId);
+  // Fall back to the initial panel override before TaskDataStore round-trips
+  // the write so Turn 1 (and its cached system prompt) already uses it.
+  const effectiveMcpConfigOverride =
+    mcpConfigOverride ??
+    (!isSubTask && (info.type === "new-task" || info.type === "fork-task")
+      ? info.mcpConfigOverride
+      : undefined);
 
   const { setContextWindowUsage } = useTaskContextWindowUsage(uid);
   const getters = useLiveChatKitGetters({
@@ -198,7 +206,7 @@ function Chat({
     omitCustomRules: isSubTask && customAgent?.omitAgentsMd === true,
     // Navigation follows the mutable selection, so toolbar changes take effect.
     modelOverride: isSubTask ? selectedModel : undefined,
-    mcpConfigOverride,
+    mcpConfigOverride: effectiveMcpConfigOverride,
     taskId: uid,
   });
 
@@ -377,7 +385,8 @@ function Chat({
 
   const approvalAndRetry = useApprovalAndRetry({
     ...chat,
-    showApproval: !isLoading && !isModelsLoading && !!selectedModel,
+    showApproval:
+      !isLoading && !isModelsLoading && !isMcpConfigLoading && !!selectedModel,
     isSubTask,
     clearFileStateCache: () => vscodeHost.clearFileStateCache(uid),
   });
@@ -438,7 +447,7 @@ function Chat({
     storeRegistry,
     jwt,
     t,
-    setMcpConfigOverride,
+    setMcpConfigOverride: isSubTask ? undefined : setMcpConfigOverride,
     isMcpConfigLoading,
   });
 
@@ -452,6 +461,7 @@ function Chat({
       !!selectedModel &&
       // Start a spawned task on the model it was asked to run with.
       !isRestoringModel &&
+      !isMcpConfigLoading &&
       info.type !== "fork-task" &&
       (!isSubTask || (!!subtask && !isCustomAgentLoading)),
     task,
@@ -497,7 +507,9 @@ function Chat({
       renderWidgetError;
   useHandleChatEvents({
     sendMessage:
-      isLoading || isModelsLoading || !selectedModel ? undefined : sendMessage,
+      isLoading || isModelsLoading || isMcpConfigLoading || !selectedModel
+        ? undefined
+        : sendMessage,
   });
 
   const { forkTask } = useForkTask({
@@ -564,7 +576,8 @@ function Chat({
           onUpdateIsPublicShared={chatKit.updateIsPublicShared}
           taskId={uid}
           isRepairingMermaid={!!repairingChart}
-          mcpConfigOverride={mcpConfigOverride}
+          mcpConfigOverride={effectiveMcpConfigOverride}
+          isMcpConfigLoading={isMcpConfigLoading}
           getSystemPrompt={() => chatKit.latestSystemPrompt}
           pendingInput={pendingInput}
           pendingInputController={chatKit}

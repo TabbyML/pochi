@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { encodeStoreId } from "@getpochi/common/store-id-utils";
 import { readMediaFile } from "@getpochi/common/tool-utils";
+import type { McpStatus } from "@getpochi/common/mcp-utils";
 import type {
   DisplayModel,
+  McpConfigOverride,
   ValidCustomAgentFile,
 } from "@getpochi/common/vscode-webui-bridge";
 import { serializeThreadSignalWithSnapshot } from "@getpochi/common/vscode-webui-bridge/thread-signal";
@@ -24,6 +26,7 @@ vi.mock("./vscode", () => ({
     executeToolCall: vi.fn(),
     readModelList: vi.fn(),
     readMcpStatus: vi.fn(),
+    readMcpConfigOverride: vi.fn(),
     readCustomAgents: vi.fn(),
     readSkills: vi.fn(),
     readEffectiveContextWindow: vi.fn(),
@@ -575,5 +578,289 @@ describe("VscodeRunningTaskAdaptor browser subagent", () => {
       store,
     );
     adaptor.dispose();
+  });
+});
+
+describe("VscodeRunningTaskAdaptor task-scoped MCP", () => {
+  const mcpStatus: McpStatus = {
+    connections: {
+      pochi: {
+        kind: "vendor",
+        status: "ready",
+        error: undefined,
+        tools: {
+          webFetch: {
+            description: "Fetch web content",
+            disabled: false,
+            inputSchema: { jsonSchema: { type: "object" } },
+          },
+        },
+      },
+      context7: {
+        status: "ready",
+        error: undefined,
+        instructions: "Use Context7 docs.",
+        tools: {
+          resolveLibraryId: {
+            description: "Resolve library id",
+            disabled: false,
+            inputSchema: { jsonSchema: { type: "object" } },
+          },
+          getLibraryDocs: {
+            description: "Fetch library docs",
+            disabled: false,
+            inputSchema: { jsonSchema: { type: "object" } },
+          },
+        },
+      },
+      github: {
+        status: "ready",
+        error: undefined,
+        instructions: "Use GitHub tools.",
+        tools: {
+          listIssues: {
+            description: "List GitHub issues",
+            disabled: false,
+            inputSchema: { jsonSchema: { type: "object" } },
+          },
+        },
+      },
+    },
+    toolset: {
+      webFetch: {
+        description: "Fetch web content",
+        inputSchema: { jsonSchema: { type: "object" } },
+      },
+      resolveLibraryId: {
+        description: "Resolve library id",
+        inputSchema: { jsonSchema: { type: "object" } },
+      },
+      getLibraryDocs: {
+        description: "Fetch library docs",
+        inputSchema: { jsonSchema: { type: "object" } },
+      },
+      listIssues: {
+        description: "List GitHub issues",
+        inputSchema: { jsonSchema: { type: "object" } },
+      },
+    },
+    instructions:
+      "# Instructions from context7 mcp server\nUse Context7 docs.\n\n# Instructions from github mcp server\nUse GitHub tools.",
+  };
+
+  let adaptor: VscodeRunningTaskAdaptor;
+
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    vi.mocked(vscodeHost.readModelList).mockResolvedValue({
+      modelList: serializeThreadSignalWithSnapshot(signal(models)),
+      isLoading: serializeThreadSignalWithSnapshot(signal(false)),
+      reload: vi.fn(async () => {}),
+    });
+    vi.mocked(vscodeHost.readMcpStatus).mockResolvedValue(
+      serializeThreadSignalWithSnapshot(signal(mcpStatus)),
+    );
+    vi.mocked(vscodeHost.readCustomAgents).mockResolvedValue(
+      serializeThreadSignalWithSnapshot(signal(agents)),
+    );
+    vi.mocked(vscodeHost.readSkills).mockResolvedValue(
+      serializeThreadSignalWithSnapshot(signal([])),
+    );
+    vi.mocked(vscodeHost.readEffectiveContextWindow).mockResolvedValue(
+      serializeThreadSignalWithSnapshot(signal(undefined)),
+    );
+    adaptor = new VscodeRunningTaskAdaptor();
+    await adaptor.waitUntilReady();
+  });
+
+  afterEach(() => adaptor.dispose());
+
+  it("inherits the parent task mcpConfigOverride for background subagents and fork agents", async () => {
+    const parentOverride = signal<McpConfigOverride | undefined>({
+      context7: { disabledTools: ["getLibraryDocs"] },
+    });
+    vi.mocked(vscodeHost.readMcpConfigOverride).mockResolvedValue({
+      value: serializeThreadSignalWithSnapshot(parentOverride),
+      setMcpConfigOverride: vi.fn(async (v) => v),
+    });
+
+    const getters = adaptor.getRequestGetters({
+      taskId: "fork-1",
+      parentTaskId: "parent-1",
+      cwd: "/repo",
+    });
+
+    const mcpInfo = await getters.getMcpInfo();
+    expect(vscodeHost.readMcpConfigOverride).toHaveBeenCalledExactlyOnceWith(
+      "parent-1",
+    );
+    expect(Object.keys(mcpInfo.toolset)).toEqual([
+      "resolveLibraryId",
+      "webFetch",
+    ]);
+    expect(mcpInfo.instructions).toBe(
+      "# Instructions from context7 mcp server\nUse Context7 docs.",
+    );
+
+    // Subsequent calls and sibling children reuse the cached ThreadSignal and see updates.
+    parentOverride.value = {
+      github: { disabledTools: [] },
+    };
+    const siblingGetters = adaptor.getRequestGetters({
+      taskId: "subagent-2",
+      parentTaskId: "parent-1",
+      cwd: "/repo",
+    });
+    const updatedInfo = await siblingGetters.getMcpInfo();
+    expect(vscodeHost.readMcpConfigOverride).toHaveBeenCalledTimes(1);
+    expect(Object.keys(updatedInfo.toolset)).toEqual([
+      "listIssues",
+      "webFetch",
+    ]);
+    expect(updatedInfo.instructions).toBe(
+      "# Instructions from github mcp server\nUse GitHub tools.",
+    );
+  });
+
+  it("falls back to global MCP info when the parent override is absent or empty", async () => {
+    const override = signal<McpConfigOverride | undefined>(undefined);
+    vi.mocked(vscodeHost.readMcpConfigOverride).mockResolvedValue({
+      value: serializeThreadSignalWithSnapshot(override),
+      setMcpConfigOverride: vi.fn(async (v) => v),
+    });
+
+    const getters = adaptor.getRequestGetters({
+      taskId: "child",
+      parentTaskId: "parent-empty",
+      cwd: "/repo",
+    });
+
+    expect(await getters.getMcpInfo()).toEqual({
+      toolset: mcpStatus.toolset,
+      instructions: mcpStatus.instructions,
+    });
+
+    override.value = {};
+    expect(await getters.getMcpInfo()).toEqual({
+      toolset: mcpStatus.toolset,
+      instructions: mcpStatus.instructions,
+    });
+  });
+
+  it("falls back to taskId when parentTaskId is not provided", async () => {
+    vi.mocked(vscodeHost.readMcpConfigOverride).mockResolvedValue({
+      value: serializeThreadSignalWithSnapshot(
+        signal<McpConfigOverride | undefined>({
+          github: { disabledTools: [] },
+        }),
+      ),
+      setMcpConfigOverride: vi.fn(async (v) => v),
+    });
+
+    const mcpInfo = await adaptor
+      .getRequestGetters({ taskId: "standalone", cwd: "/repo" })
+      .getMcpInfo();
+
+    expect(vscodeHost.readMcpConfigOverride).toHaveBeenCalledWith("standalone");
+    expect(Object.keys(mcpInfo.toolset)).toEqual(["listIssues", "webFetch"]);
+  });
+
+  it("retries reading mcpConfigOverride after a transient failure", async () => {
+    vi.mocked(vscodeHost.readMcpConfigOverride)
+      .mockRejectedValueOnce(new Error("rpc unavailable"))
+      .mockResolvedValueOnce({
+        value: serializeThreadSignalWithSnapshot(
+          signal<McpConfigOverride | undefined>({
+            github: { disabledTools: [] },
+          }),
+        ),
+        setMcpConfigOverride: vi.fn(async (v) => v),
+      });
+
+    const getters = adaptor.getRequestGetters({
+      taskId: "child",
+      parentTaskId: "parent-retry",
+      cwd: "/repo",
+    });
+
+    await expect(getters.getMcpInfo()).rejects.toThrow("rpc unavailable");
+    const mcpInfo = await getters.getMcpInfo();
+    expect(vscodeHost.readMcpConfigOverride).toHaveBeenCalledTimes(2);
+    expect(Object.keys(mcpInfo.toolset)).toEqual(["listIssues", "webFetch"]);
+  });
+
+  it("rejects fail-closed and does not attach a signal subscription if disposed while readMcpConfigOverride is in flight", async () => {
+    let resolveRead!: (value: {
+      value: ReturnType<typeof serializeThreadSignalWithSnapshot<McpConfigOverride | undefined>>;
+      setMcpConfigOverride: (v: McpConfigOverride) => Promise<McpConfigOverride>;
+    }) => void;
+    const startSpy = vi.fn();
+    vi.mocked(vscodeHost.readMcpConfigOverride).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+
+    const pending = adaptor
+      .getRequestGetters({
+        taskId: "child",
+        parentTaskId: "parent-disposed",
+        cwd: "/repo",
+      })
+      .getMcpInfo();
+
+    adaptor.dispose();
+    resolveRead({
+      value: { initial: { github: { disabledTools: [] } }, start: startSpy },
+      setMcpConfigOverride: vi.fn(async (v) => v),
+    });
+
+    await expect(pending).rejects.toThrow("Background task adaptor is disposed.");
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects fail-closed when getMcpInfo is called after dispose", async () => {
+    adaptor.dispose();
+    await expect(
+      adaptor
+        .getRequestGetters({
+          taskId: "child",
+          parentTaskId: "parent-after-dispose",
+          cwd: "/repo",
+        })
+        .getMcpInfo(),
+    ).rejects.toThrow("Background task adaptor is disposed.");
+    expect(vscodeHost.readMcpConfigOverride).not.toHaveBeenCalled();
+  });
+
+  it("captures host mcpConfigOverride updates made between read and signal subscription", async () => {
+    const parentOverride = signal<McpConfigOverride | undefined>(undefined);
+    const serialized = serializeThreadSignalWithSnapshot(parentOverride);
+    // Simulate a host write happening after readMcpConfigOverride returns
+    // `initial` (undefined) but before the client calls `start()`.
+    parentOverride.value = {
+      context7: { disabledTools: ["getLibraryDocs"] },
+    };
+    vi.mocked(vscodeHost.readMcpConfigOverride).mockResolvedValueOnce({
+      value: serialized,
+      setMcpConfigOverride: vi.fn(async (v) => v),
+    });
+
+    const mcpInfo = await adaptor
+      .getRequestGetters({
+        taskId: "fork-1",
+        parentTaskId: "parent-race",
+        cwd: "/repo",
+      })
+      .getMcpInfo();
+
+    expect(Object.keys(mcpInfo.toolset)).toEqual([
+      "resolveLibraryId",
+      "webFetch",
+    ]);
+    expect(mcpInfo.instructions).toBe(
+      "# Instructions from context7 mcp server\nUse Context7 docs.",
+    );
   });
 });

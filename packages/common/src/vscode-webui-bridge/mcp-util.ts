@@ -1,6 +1,6 @@
 import type { McpTool } from "@getpochi/tools";
 import * as R from "remeda";
-import type { McpServerConnection } from "../mcp-utils";
+import type { McpServerConnection, McpStatus } from "../mcp-utils";
 import type { McpConfigOverride } from "./types/task";
 
 /**
@@ -75,4 +75,18 @@ export const buildTaskScopedMcpInfo = (
     toolset: buildToolsetFromConnections(filteredConnections),
     instructions: buildInstructionsFromConnections(filteredConnections),
   };
+};
+
+export const resolveTaskMcpInfo = (
+  mcpStatus: Pick<McpStatus, "connections" | "toolset" | "instructions">,
+  mcpConfigOverride?: McpConfigOverride | null,
+) => {
+  if (!mcpConfigOverride || Object.keys(mcpConfigOverride).length === 0) {
+    return {
+      toolset: mcpStatus.toolset,
+      instructions: mcpStatus.instructions,
+    };
+  }
+
+  return buildTaskScopedMcpInfo(mcpStatus.connections, mcpConfigOverride);
 };

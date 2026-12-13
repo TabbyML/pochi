@@ -11,7 +11,7 @@ import type { AutoMemoryContext, TaskHistoryContext } from "@getpochi/common";
 import {
   type DisplayModel,
   type McpConfigOverride,
-  buildTaskScopedMcpInfo,
+  resolveTaskMcpInfo,
 } from "@getpochi/common/vscode-webui-bridge";
 import type { LLMRequestData } from "@getpochi/livekit";
 import type { NewTaskModelOption, Todo } from "@getpochi/tools";
@@ -159,15 +159,8 @@ export function useLiveChatKitGetters({
 
     // biome-ignore lint/correctness/useExhaustiveDependencies(mcpInfo.current): mcpInfo is ref.
     getMcpInfo: useCallback(() => {
-      const { toolset, instructions, connections, mcpConfigOverride } =
-        mcpInfo.current;
-
-      // If no per-task mcpConfigOverride, return global state
-      if (!mcpConfigOverride || Object.keys(mcpConfigOverride).length === 0) {
-        return { toolset, instructions };
-      }
-
-      return buildTaskScopedMcpInfo(connections, mcpConfigOverride);
+      const current = mcpInfo.current;
+      return resolveTaskMcpInfo(current, current.mcpConfigOverride);
     }, []),
 
     // biome-ignore lint/correctness/useExhaustiveDependencies(customAgentsRef.current): customAgentsRef is ref.

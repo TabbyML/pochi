@@ -1268,7 +1268,7 @@ export class VSCodeHostImpl implements VSCodeHostApi, vscode.Disposable {
     ) => Promise<McpConfigOverride>;
   }> => {
     return {
-      value: ThreadSignal.serialize(
+      value: serializeThreadSignalWithSnapshot(
         this.taskStateStore.getMcpConfigOverrideSignal(taskId),
       ),
       setMcpConfigOverride: (mcpConfigOverride: McpConfigOverride) =>

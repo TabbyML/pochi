@@ -7,24 +7,38 @@ import { useQuery } from "@tanstack/react-query";
  * Uses ThreadSignal for real-time updates.
  * @useSignals this comment is needed to enable signals in this hook
  */
-export const useTaskMcpConfigOverride = (taskId: string) => {
+export const useTaskMcpConfigOverride = (taskId?: string | null) => {
   const { data, isLoading } = useQuery({
     queryKey: ["mcpConfigOverride", taskId],
-    queryFn: () => fetchMcpConfigOverride(taskId),
+    queryFn: () => {
+      if (!taskId) {
+        throw new Error("taskId is required");
+      }
+      return fetchMcpConfigOverride(taskId);
+    },
+    enabled: !!taskId,
     staleTime: Number.POSITIVE_INFINITY,
   });
 
   return {
     mcpConfigOverride: data?.value.value,
     setMcpConfigOverride: data?.setMcpConfigOverride,
-    isLoading,
+    isLoading: !!taskId && isLoading,
   };
 };
 
 async function fetchMcpConfigOverride(taskId: string) {
   const result = await vscodeHost.readMcpConfigOverride(taskId);
+  let started: unknown;
+  const value = threadSignal({
+    ...result.value,
+    start(...args) {
+      started = result.value.start(...args);
+    },
+  });
+  await started;
   return {
-    value: threadSignal(result.value),
+    value,
     setMcpConfigOverride: result.setMcpConfigOverride,
   };
 }

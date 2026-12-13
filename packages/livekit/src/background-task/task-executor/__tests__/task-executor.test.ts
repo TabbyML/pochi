@@ -123,6 +123,7 @@ class MockLiveChatKit {
 
 type TestTask = {
   id: string;
+  parentId?: string | null;
   status: string;
   cwd?: string | null;
   error?: unknown;
@@ -949,6 +950,54 @@ describe("TaskExecutor", () => {
     },
   );
 
+  it("passes parentTaskId from taskState to getRequestGetters for background fork agents", async () => {
+    const store = new FakeLiveKitStore([
+      makeTask({ id: "fork", parentId: null, status: "pending-tool" }),
+    ]);
+    store.setMessages("fork", [
+      makeAssistantMessage([makeToolPart("readFile", "read", { path: "a.ts" })]),
+    ]);
+    const base = makeAdaptor({ executeToolCall: vi.fn(async () => ({})) });
+    const getRequestGetters = vi.fn(() => base.getRequestGetters());
+    const executor = makeExecutor(
+      store,
+      { ...base, getRequestGetters },
+      { parentTaskId: "parent-task", useCase: "task-memory" },
+    );
+    await executor.drain();
+    expect(getRequestGetters).toHaveBeenCalledWith({
+      taskId: "fork",
+      parentTaskId: "parent-task",
+      cwd: "/repo",
+    });
+    expect(getRequestGetters).toHaveBeenLastCalledWith({
+      taskId: "fork",
+      parentTaskId: "parent-task",
+      cwd: "/repo",
+      omitCustomRules: false,
+    });
+    await executor.dispose();
+  });
+
+  it("falls back to task.parentId when taskState.parentTaskId is absent", async () => {
+    const store = new FakeLiveKitStore([
+      makeTask({ id: "subtask", parentId: "parent-task", status: "pending-tool" }),
+    ]);
+    store.setMessages("subtask", [
+      makeAssistantMessage([makeToolPart("readFile", "read", { path: "a.ts" })]),
+    ]);
+    const base = makeAdaptor({ executeToolCall: vi.fn(async () => ({})) });
+    const getRequestGetters = vi.fn(() => base.getRequestGetters());
+    const executor = makeExecutor(store, { ...base, getRequestGetters }, {});
+    await executor.drain();
+    expect(getRequestGetters).toHaveBeenCalledWith({
+      taskId: "subtask",
+      parentTaskId: "parent-task",
+      cwd: "/repo",
+    });
+    await executor.dispose();
+  });
+
   it("uses the background task's configured max steps", async () => {
     const store = new FakeLiveKitStore([
       makeTask({ id: "task", status: "pending-tool" }),
@@ -1650,15 +1699,18 @@ function makeExecutor(
 
 function makeTask({
   id,
+  parentId = null,
   status,
   cwd = "/repo",
 }: {
   id: string;
+  parentId?: string | null;
   status: string;
   cwd?: string;
 }): TestTask {
   return {
     id,
+    parentId,
     cwd,
     background: true,
     status,

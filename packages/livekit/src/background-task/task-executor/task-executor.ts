@@ -76,6 +76,7 @@ export interface RunningTaskAdaptor {
   waitUntilReady?(): Promise<void>;
   getRequestGetters(context: {
     taskId: string;
+    parentTaskId?: string;
     cwd: string | undefined;
     omitCustomRules?: boolean;
   }): PrepareRequestGetters;
@@ -676,14 +677,18 @@ class RunningTask {
   }
 
   private async createChatKit() {
+    const parentTaskId =
+      this.taskState.parentTaskId ?? this.task?.parentId ?? undefined;
     const context = {
       taskId: this.options.taskId,
+      ...(parentTaskId ? { parentTaskId } : {}),
       cwd: normalizeCwd(this.task?.cwd),
     };
     let getters = this.options.adaptor.getRequestGetters(context);
 
     const llmOverride = await this.options.adaptor.resolveTaskLLM?.({
-      ...context,
+      taskId: context.taskId,
+      cwd: context.cwd,
       taskState: this.taskState,
     });
     if (llmOverride) {
