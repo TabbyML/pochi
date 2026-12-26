@@ -354,4 +354,101 @@ describe("ignoreWalk", () => {
       "dirC/ignore-in-B.txt",
     ]);
   });
+
+  it("should scope anchored rules in nested .gitignore to their directory", async () => {
+    const testMockFs = {
+      "/workspace": [
+        createMockDirent("dist", true),
+        createMockDirent("apps", true),
+      ],
+      "/workspace/dist": [createMockDirent("root.js", false)],
+      "/workspace/apps": [createMockDirent("web", true)],
+      "/workspace/apps/web": [
+        createMockDirent("node_modules", true),
+        createMockDirent(".next", true),
+        createMockDirent("src", true),
+      ],
+      "/workspace/apps/web/node_modules": [
+        createMockDirent("pkg.js", false),
+      ],
+      "/workspace/apps/web/.next": [createMockDirent("cache.js", false)],
+      "/workspace/apps/web/src": [
+        createMockDirent("index.ts", false),
+        createMockDirent("node_modules", true),
+        createMockDirent("generated", true),
+      ],
+      "/workspace/apps/web/src/node_modules": [
+        createMockDirent("nested.js", false),
+      ],
+      "/workspace/apps/web/src/generated": [
+        createMockDirent("types.ts", false),
+      ],
+    };
+
+    // @ts-ignore
+    vi.mocked(fs.readdir).mockImplementation(async (path) => {
+      return testMockFs[path as keyof typeof testMockFs] || [];
+    });
+
+    vi.mocked(fs.readFile).mockImplementation(async (path) => {
+      if (path === "/workspace/apps/web/.gitignore") {
+        return "/node_modules\n/.next/\nsrc/generated\n";
+      }
+      return "";
+    });
+
+    const results = await ignoreWalk({ dir: "/workspace" });
+    const relativePaths = results.map((r) => r.relativePath).sort();
+
+    expect(relativePaths).toEqual([
+      "apps",
+      "apps/web",
+      "apps/web/src",
+      "apps/web/src/index.ts",
+      "apps/web/src/node_modules",
+      "apps/web/src/node_modules/nested.js",
+      "dist",
+      "dist/root.js",
+    ]);
+  });
+
+  it("should scope negated and special-char directory rules in nested .gitignore and .pochiignore", async () => {
+    const testMockFs = {
+      "/workspace": [createMockDirent("routes", true)],
+      "/workspace/routes": [createMockDirent("[slug]", true)],
+      "/workspace/routes/[slug]": [
+        createMockDirent("keep.log", false),
+        createMockDirent("drop.log", false),
+        createMockDirent("dist", true),
+        createMockDirent("secret.txt", false),
+      ],
+      "/workspace/routes/[slug]/dist": [
+        createMockDirent("bundle.js", false),
+      ],
+    };
+
+    // @ts-ignore
+    vi.mocked(fs.readdir).mockImplementation(async (path) => {
+      return testMockFs[path as keyof typeof testMockFs] || [];
+    });
+
+    vi.mocked(fs.readFile).mockImplementation(async (path) => {
+      if (path === "/workspace/routes/[slug]/.gitignore") {
+        return "*.log\n!/keep.log\n/dist\n";
+      }
+      if (path === "/workspace/routes/[slug]/.pochiignore") {
+        return "/secret.txt\n";
+      }
+      return "";
+    });
+
+    const results = await ignoreWalk({ dir: "/workspace" });
+    const relativePaths = results.map((r) => r.relativePath).sort();
+
+    expect(relativePaths).toEqual([
+      "routes",
+      "routes/[slug]",
+      "routes/[slug]/keep.log",
+    ]);
+  });
 });
