@@ -99,6 +99,23 @@ async function loadAllIgnoreRules(
 }
 
 /**
+ * Rewrites a rule from a nested ignore file so it matches paths relative to
+ * the traversal root, as git does for rules in subdirectories.
+ */
+function scopeRuleToDirectory(rule: string, relativeDir: string): string {
+  if (!relativeDir) return rule;
+  const negated = rule.startsWith("!");
+  const pattern = negated ? rule.slice(1) : rule;
+  if (!pattern) return rule;
+  const base = relativeDir.replace(/\\/g, "/").replace(/[\\*?[\]!# ]/g, "\\$&");
+  const anchored = pattern.replace(/\/$/, "").includes("/");
+  const scoped = anchored
+    ? `/${base}/${pattern.replace(/^\//, "")}`
+    : `/${base}/**/${pattern}`;
+  return negated ? `!${scoped}` : scoped;
+}
+
+/**
  * Creates an ignore matcher with parent rules and directory-specific rules
  * @param parentIgnore Parent ignore matcher to inherit rules from
  * @param directoryRules Additional rules specific to current directory
@@ -237,7 +254,12 @@ async function processDirectory(
     );
 
     // Create ignore matcher with parent and directory rules
-    const ignoreMatcher = createIgnoreMatcher(parentIgnore, directoryRules);
+    const ignoreMatcher = createIgnoreMatcher(
+      parentIgnore,
+      directoryRules.map((rule) =>
+        scopeRuleToDirectory(rule, path.relative(rootDir, directoryPath)),
+      ),
+    );
 
     // Read directory entries
     const entries = await fs.readdir(directoryPath, { withFileTypes: true });
