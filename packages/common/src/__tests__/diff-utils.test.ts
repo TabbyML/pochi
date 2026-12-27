@@ -541,6 +541,135 @@ function test() {
         expect(result).toContain("return 2;");
         expect(result).not.toContain("return 1;");
       });
+
+      it("should reject overlapping exact and line-trimmed matches on an indented line", async () => {
+        const fileContent = "function demo() {\n  const x = 1;\n}\n";
+
+        await expect(
+          parseDiffAndApply(fileContent, "const x = 1;", "x = 2;", 2),
+        ).rejects.toThrow(/Expected 2 occurrences but found 1/);
+
+        await expect(
+          parseDiffAndApply(fileContent, "const x = 1;", "const value = 200;", 2),
+        ).rejects.toThrow(/Expected 2 occurrences but found 1/);
+
+        const nearTop =
+          "{\n  const veryLongVariableName = 123456789;\n  keepThis();\n  andThis();\n}\n";
+        await expect(
+          parseDiffAndApply(
+            nearTop,
+            "const veryLongVariableName = 123456789;",
+            "x = 1;",
+            2,
+          ),
+        ).rejects.toThrow(/Expected 2 occurrences but found 1/);
+      });
+
+      it("should reject overlapping exact and line-trimmed matches when the line has trailing spaces", async () => {
+        const fileContent = "header\nconst x = 1;  \nfooter\n";
+
+        await expect(
+          parseDiffAndApply(fileContent, "const x = 1;", "x = 2;", 2),
+        ).rejects.toThrow(/Expected 2 occurrences but found 1/);
+      });
+
+      it("should reject overlapping matches across exact, line-trimmed, and block-anchor strategies", async () => {
+        const fileContent = [
+          "function demo() {",
+          "  if (ready) {",
+          "    start();",
+          "  }",
+          "}",
+        ].join("\n");
+        const searchContent = ["if (ready) {", "    start();", "  }"].join("\n");
+        const replaceContent = ["if (ready) {", "    stop();", "  }"].join("\n");
+
+        await expect(
+          parseDiffAndApply(fileContent, searchContent, replaceContent, 2),
+        ).rejects.toThrow(/Expected 2 occurrences but found 1/);
+      });
+
+      it("should deduplicate an indented exact match when combining exact and line-trimmed matches", async () => {
+        const fileContent = [
+          "function a() {",
+          "  if (ok) {",
+          "    run();",
+          "  }",
+          "}",
+          "function b() {",
+          "    if (ok) {",
+          "        run();",
+          "    }",
+          "}",
+          "",
+        ].join("\n");
+        const searchContent = ["if (ok) {", "    run();", "  }"].join("\n");
+        const replaceContent = ["if (ok) {", "    stop();", "  }"].join("\n");
+
+        const result = await parseDiffAndApply(
+          fileContent,
+          searchContent,
+          replaceContent,
+          2,
+        );
+
+        expect(result).toBe(
+          [
+            "function a() {",
+            "  if (ok) {",
+            "    stop();",
+            "  }",
+            "}",
+            "function b() {",
+            "if (ok) {",
+            "    stop();",
+            "  }",
+            "}",
+            "",
+          ].join("\n"),
+        );
+      });
+
+      it("should skip intra-strategy overlapping matches in line-trimmed search", async () => {
+        const threeLines = [
+          "function a() {",
+          "    step();",
+          "    step();",
+          "    step();",
+          "}",
+          "",
+        ].join("\n");
+
+        await expect(
+          parseDiffAndApply(threeLines, "step();\nstep();", "done();", 2),
+        ).rejects.toThrow(/Expected 2 occurrences but found 1/);
+
+        const fourLines = [
+          "function a() {",
+          "    step();",
+          "    step();",
+          "    step();",
+          "    step();",
+          "}",
+          "",
+        ].join("\n");
+
+        const result = await parseDiffAndApply(
+          fourLines,
+          "step();\nstep();",
+          "    done();",
+          2,
+        );
+
+        expect(result).toBe(
+          ["function a() {", "    done();", "    done();", "}", ""].join("\n"),
+        );
+      });
+
+      it("should preserve adjacent non-overlapping matches", async () => {
+        const result = await parseDiffAndApply("aa", "a", "b", 2);
+        expect(result).toBe("bb");
+      });
     });
   });
 

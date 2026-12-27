@@ -75,17 +75,37 @@ export async function parseDiffAndApply(
     throw new DiffError("Cannot use empty search content on non-empty file");
   }
 
-  // Count unique occurrences of searchContent in fileContent
+  // Collect non-overlapping occurrences across search strategies, keeping
+  // accepted matches sorted by start offset so overlap checks are O(log n)
+  // (and O(1) when matches arrive in ascending order).
   const matches: ContentMatch[] = [];
-  const seenMatchKeys = new Set<string>();
   const addUniqueMatches = (newMatches: ContentMatch[]) => {
     for (const match of newMatches) {
-      const key = `${match.start}:${match.end}`;
-      if (seenMatchKeys.has(key)) {
+      const last = matches[matches.length - 1];
+      if (!last || (last.end <= match.start && !matchesOverlap(last, match))) {
+        matches.push(match);
         continue;
       }
-      seenMatchKeys.add(key);
-      matches.push(match);
+
+      let low = 0;
+      let high = matches.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (matches[mid].start < match.start) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
+
+      if (
+        (low > 0 && matchesOverlap(matches[low - 1], match)) ||
+        (low < matches.length && matchesOverlap(matches[low], match))
+      ) {
+        continue;
+      }
+
+      matches.splice(low, 0, match);
     }
   };
 
@@ -130,11 +150,10 @@ export async function parseDiffAndApply(
     );
   }
 
-  // Replace all occurrences
-  const orderedMatches = [...matches].sort((a, b) => a.start - b.start);
+  // Replace all occurrences (matches are already sorted and non-overlapping)
   let result = replaceMatches(
     normalizedFileContent,
-    orderedMatches,
+    matches,
     normalizedReplaceContent,
   );
   logger.trace("Successfully applied diff");
@@ -181,6 +200,19 @@ type ContentMatch = {
   start: number;
   end: number;
 };
+
+function matchesOverlap(a: ContentMatch, b: ContentMatch): boolean {
+  if (a.start === a.end && b.start === b.end) {
+    return a.start === b.start;
+  }
+  if (a.start === a.end) {
+    return b.start <= a.start && a.start < b.end;
+  }
+  if (b.start === b.end) {
+    return a.start <= b.start && b.start < a.end;
+  }
+  return a.start < b.end && b.start < a.end;
+}
 
 type SearchContent = (
   originalContent: string,
